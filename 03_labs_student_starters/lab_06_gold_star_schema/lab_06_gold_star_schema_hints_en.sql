@@ -1,0 +1,121 @@
+-- %%
+-- 💡 GOLD BUILD 2 (HINT & SOLUTION) — Create Dim_Shift & Dim_Format
+-- TARGET: Dim_Shift = 3 rows (planned_duration_min = 480); Dim_Format = 3 rows.
+-- HINT: 'seq_shift_key' | s.planned_duration_hours | 'seq_format_key' | FROM stg_formats f.
+--
+-- SOLUTION:
+-- CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
+-- CREATE TABLE IF NOT EXISTS Dim_Shift (
+--     shift_key INTEGER PRIMARY KEY DEFAULT nextval('seq_shift_key'),
+--     shift_code VARCHAR UNIQUE, shift_name VARCHAR,
+--     start_time VARCHAR, end_time VARCHAR, planned_duration_min INTEGER
+-- );
+-- INSERT INTO Dim_Shift (shift_code, shift_name, start_time, end_time, planned_duration_min)
+-- SELECT s.shift_id, s.shift_name, s.start_time, s.end_time, (s.planned_duration_hours * 60)::INTEGER
+-- FROM stg_shifts s
+-- WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
+-- ORDER BY s.shift_id;
+--
+-- CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
+-- CREATE TABLE IF NOT EXISTS Dim_Format (
+--     format_key INTEGER PRIMARY KEY DEFAULT nextval('seq_format_key'),
+--     format_code VARCHAR UNIQUE, format_name VARCHAR,
+--     packaging_material VARCHAR, target_hourly_output INTEGER, unit_reject_cost_eur DOUBLE
+-- );
+-- INSERT INTO Dim_Format (format_code, format_name, packaging_material, target_hourly_output, unit_reject_cost_eur)
+-- SELECT f.format_code, f.format_name, f.packaging_material, f.target_hourly_output, f.unit_reject_cost_eur
+-- FROM stg_formats f
+-- WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
+-- ORDER BY f.format_code;
+
+-- %%
+-- 💡 GOLD BUILD 3 (HINT & SOLUTION) — Create 60-Day Dim_Date
+-- TARGET: total_days = 60 | weekend_days = 18 | first_key = 20261001 | last_key = 20261129.
+-- HINT: strftime(cal_date, '%Y%m%d')::INTEGER and THEN TRUE ELSE FALSE.
+--
+-- SOLUTION:
+-- CREATE OR REPLACE TABLE Dim_Date AS
+-- WITH bounds AS (
+--     SELECT MIN(operational_shift_date)::DATE AS min_d,
+--            MAX(operational_shift_date)::DATE AS max_d
+--     FROM stg_telemetry
+-- ),
+-- dates AS (
+--     SELECT unnest(generate_series(min_d, max_d, INTERVAL '1 DAY'))::DATE AS cal_date
+--     FROM bounds
+-- )
+-- SELECT strftime(cal_date, '%Y%m%d')::INTEGER AS date_key,
+--        cal_date AS calendar_date, dayname(cal_date) AS day_of_week,
+--        dayofmonth(cal_date) AS day_of_month, monthname(cal_date) AS month_name,
+--        quarter(cal_date) AS quarter, year(cal_date) AS year,
+--        CASE WHEN dayofweek(cal_date) IN (0, 6) THEN TRUE ELSE FALSE END AS is_weekend
+-- FROM dates;
+
+-- %%
+-- 💡 GOLD BUILD 4 (HINT & SOLUTION) — Create Fact_Stoppage_Events
+-- TARGET: total_events = 289 | high_wear_unplanned = 199 (out of 211 unplanned stops = 94.31%!).
+-- HINT: > 150 | l.line_code | d.calendar_date | s.shift_code.
+--
+-- SOLUTION:
+-- CREATE OR REPLACE SEQUENCE seq_log_key START 1;
+-- CREATE OR REPLACE TABLE Fact_Stoppage_Events AS
+-- WITH pre_stop AS (
+--     SELECT c.log_id,
+--            MAX(t.valve_cycles_k)                AS pre_stop_max_valve_cycles_k,
+--            ROUND(MAX(t.delta_temp_C), 2)        AS pre_stop_max_delta_temp_C,
+--            ROUND(MAX(t.filler_pressure_bar), 2) AS pre_stop_max_pressure_bar
+--     FROM stg_stoppages c
+--     LEFT JOIN stg_telemetry t
+--         ON c.line_code = t.line_id
+--        AND t.timestamp BETWEEN (c.event_date - INTERVAL '2 HOURS') AND c.event_date
+--     GROUP BY c.log_id
+-- )
+-- SELECT nextval('seq_log_key')::INTEGER AS log_key,
+--        c.log_id, d.date_key, s.shift_key, l.line_key,
+--        c.event_date AS event_timestamp, c.stoppage_type, c.root_cause,
+--        c.technician_team, c.downtime_min,
+--        ROUND((c.downtime_min / 60.0) * l.hourly_operating_cost_eur, 2) AS downtime_cost_eur,
+--        COALESCE(ps.pre_stop_max_valve_cycles_k, 0) AS pre_stop_max_valve_cycles_k,
+--        COALESCE(ps.pre_stop_max_delta_temp_C, 0.0) AS pre_stop_max_delta_temp_C,
+--        COALESCE(ps.pre_stop_max_pressure_bar, 0.0) AS pre_stop_max_pressure_bar,
+--        CASE WHEN COALESCE(ps.pre_stop_max_valve_cycles_k, 0) > 150 THEN TRUE ELSE FALSE END AS is_valve_wear_zone
+-- FROM stg_stoppages c
+-- JOIN Dim_Line  l  ON c.line_code = l.line_code
+-- JOIN Dim_Date  d  ON c.operational_shift_date::DATE = d.calendar_date
+-- JOIN Dim_Shift s  ON c.shift_code = s.shift_code
+-- LEFT JOIN pre_stop ps ON c.log_id = ps.log_id
+-- ORDER BY c.event_date, c.log_id;
+
+-- %%
+-- 💡 GOLD BUILD 5 (HINT & SOLUTION) — Create Fact_Shift_Production
+-- TARGET: fact_rows = 1,010 | total_bottles = 20,335,918 | total_planned_min = 345,600.0 (720 shifts x 480 min!).
+-- HINT: pr.rejected_units | d.calendar_date | s.shift_code | l.line_code | fmt.format_code.
+--
+-- SOLUTION:
+-- (Replace the 5 blanks inside Fact_Shift_Production with:)
+--   (pr.bottled_units - pr.rejected_units) AS good_units
+--   JOIN Dim_Date   d   ON pr.cal_date = d.calendar_date
+--   JOIN Dim_Shift  s   ON pr.shift_code = s.shift_code
+--   JOIN Dim_Line   l   ON pr.line_id = l.line_code
+--   JOIN Dim_Format fmt ON pr.bottle_format = fmt.format_code
+
+-- %%
+-- 💡 GOLD BUILD 6 (HINT & SOLUTION) — Create Atomic Fact_Telemetry_15min
+-- TARGET: atomic_rows = 23,000 (matching stg_telemetry!) | max_valve_k ~ 225k.
+-- HINT: d.calendar_date | s.shift_code | l.line_code | fmt.format_code.
+--
+-- SOLUTION:
+-- CREATE OR REPLACE SEQUENCE seq_telemetry_key START 1;
+-- CREATE OR REPLACE TABLE Fact_Telemetry_15min AS
+-- SELECT nextval('seq_telemetry_key')::INTEGER AS telemetry_key,
+--        d.date_key, s.shift_key, l.line_key, fmt.format_key,
+--        t.timestamp AS event_timestamp,
+--        t.ambient_temp_C, t.pasteurizer_temp_C, t.delta_temp_C,
+--        t.conveyor_speed_bpm, t.filler_pressure_bar, t.valve_cycles_k,
+--        t.bottled_units, t.rejected_units, t.is_imputed_flag
+-- FROM stg_telemetry t
+-- JOIN Dim_Date   d   ON t.operational_shift_date::DATE = d.calendar_date
+-- JOIN Dim_Shift  s   ON t.shift_code = s.shift_code
+-- JOIN Dim_Line   l   ON t.line_id = l.line_code
+-- JOIN Dim_Format fmt ON t.bottle_format = fmt.format_code
+-- ORDER BY t.timestamp, t.line_id;

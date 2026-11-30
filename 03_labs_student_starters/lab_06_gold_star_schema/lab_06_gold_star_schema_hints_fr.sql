@@ -1,0 +1,83 @@
+-- %%
+-- 💡 CONSTRUCTION GOLD 2 (INDICE & SOLUTION) — Créer Dim_Shift & Dim_Format
+-- CIBLE : Dim_Shift = 3 lignes (planned_duration_min = 480) ; Dim_Format = 3 lignes.
+-- INDICE : 'seq_shift_key' | s.planned_duration_hours | 'seq_format_key' | FROM stg_formats f.
+--
+-- SOLUTION :
+-- CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
+-- CREATE TABLE IF NOT EXISTS Dim_Shift (
+--     shift_key INTEGER PRIMARY KEY DEFAULT nextval('seq_shift_key'),
+--     shift_code VARCHAR UNIQUE, shift_name VARCHAR,
+--     start_time VARCHAR, end_time VARCHAR, planned_duration_min INTEGER
+-- );
+-- INSERT INTO Dim_Shift (shift_code, shift_name, start_time, end_time, planned_duration_min)
+-- SELECT s.shift_id, s.shift_name, s.start_time, s.end_time, (s.planned_duration_hours * 60)::INTEGER
+-- FROM stg_shifts s
+-- WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
+-- ORDER BY s.shift_id;
+--
+-- CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
+-- CREATE TABLE IF NOT EXISTS Dim_Format (
+--     format_key INTEGER PRIMARY KEY DEFAULT nextval('seq_format_key'),
+--     format_code VARCHAR UNIQUE, format_name VARCHAR,
+--     packaging_material VARCHAR, target_hourly_output INTEGER, unit_reject_cost_eur DOUBLE
+-- );
+-- INSERT INTO Dim_Format (format_code, format_name, packaging_material, target_hourly_output, unit_reject_cost_eur)
+-- SELECT f.format_code, f.format_name, f.packaging_material, f.target_hourly_output, f.unit_reject_cost_eur
+-- FROM stg_formats f
+-- WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
+-- ORDER BY f.format_code;
+
+-- %%
+-- 💡 CONSTRUCTION GOLD 3 (INDICE & SOLUTION) — Créer Dim_Date (60 jours)
+-- CIBLE : total_days = 60 | weekend_days = 18 | first_key = 20261001 | last_key = 20261129.
+-- INDICE : strftime(cal_date, '%Y%m%d')::INTEGER et THEN TRUE ELSE FALSE.
+--
+-- SOLUTION :
+-- CREATE OR REPLACE TABLE Dim_Date AS
+-- WITH bounds AS (
+--     SELECT MIN(operational_shift_date)::DATE AS min_d,
+--            MAX(operational_shift_date)::DATE AS max_d
+--     FROM stg_telemetry
+-- ),
+-- dates AS (
+--     SELECT unnest(generate_series(min_d, max_d, INTERVAL '1 DAY'))::DATE AS cal_date
+--     FROM bounds
+-- )
+-- SELECT strftime(cal_date, '%Y%m%d')::INTEGER AS date_key,
+--        cal_date AS calendar_date, dayname(cal_date) AS day_of_week,
+--        dayofmonth(cal_date) AS day_of_month, monthname(cal_date) AS month_name,
+--        quarter(cal_date) AS quarter, year(cal_date) AS year,
+--        CASE WHEN dayofweek(cal_date) IN (0, 6) THEN TRUE ELSE FALSE END AS is_weekend
+-- FROM dates;
+
+-- %%
+-- 💡 CONSTRUCTION GOLD 4 (INDICE & SOLUTION) — Créer Fact_Stoppage_Events
+-- CIBLE : total_events = 289 | high_wear_unplanned = 199 (sur 211 pannes imprévues = 94,31 % !).
+-- INDICE : > 150 | l.line_code | d.calendar_date | s.shift_code.
+--
+-- SOLUTION :
+-- (Complétez les 4 trous avec : > 150 | l.line_code | d.calendar_date | s.shift_code)
+
+-- %%
+-- 💡 CONSTRUCTION GOLD 5 (INDICE & SOLUTION) — Créer Fact_Shift_Production
+-- CIBLE : fact_rows = 1 010 | total_bottles = 20 335 918 | total_planned_min = 345 600,0 (720 postes x 480 min !).
+-- INDICE : pr.rejected_units | d.calendar_date | s.shift_code | l.line_code | fmt.format_code.
+--
+-- SOLUTION :
+--   (pr.bottled_units - pr.rejected_units) AS good_units
+--   JOIN Dim_Date   d   ON pr.cal_date = d.calendar_date
+--   JOIN Dim_Shift  s   ON pr.shift_code = s.shift_code
+--   JOIN Dim_Line   l   ON pr.line_id = l.line_code
+--   JOIN Dim_Format fmt ON pr.bottle_format = fmt.format_code
+
+-- %%
+-- 💡 CONSTRUCTION GOLD 6 (INDICE & SOLUTION) — Créer Fact_Telemetry_15min
+-- CIBLE : atomic_rows = 23 000 (identique à stg_telemetry !) | max_valve_k ~ 225k.
+-- INDICE : d.calendar_date | s.shift_code | l.line_code | fmt.format_code.
+--
+-- SOLUTION :
+--   JOIN Dim_Date   d   ON t.operational_shift_date::DATE = d.calendar_date
+--   JOIN Dim_Shift  s   ON t.shift_code = s.shift_code
+--   JOIN Dim_Line   l   ON t.line_id = l.line_code
+--   JOIN Dim_Format fmt ON t.bottle_format = fmt.format_code;

@@ -1,0 +1,396 @@
+-- %%
+-- =========================================================================
+-- NEW SQL CONCEPT #1 (SHOWCASE — Run Each Block with Cmd/Ctrl+Shift+Enter!)
+-- How do real Data Warehouses create IMMUTABLE Surrogate Keys?
+--   Why NOT ROW_NUMBER() OVER (ORDER BY line_id)?
+--     If 'LINE_A1' is added next month, alphabetical re-numbering shifts LINE_B
+--     from key 2 -> 3, silently corrupting every historical Fact row pointing to 2!
+--   Real Kimball Standard — SEQUENCE + CREATE TABLE + Idempotent INSERT:
+--     1. CREATE SEQUENCE seq_... START 1 -> auto-incrementing integer generator.
+--     2. CREATE TABLE ... (key INTEGER PRIMARY KEY DEFAULT nextval('seq_...'), code VARCHAR UNIQUE)
+--        matches your schema.dbml constraints 1-to-1!
+--     3. INSERT INTO ... SELECT ... WHERE NOT EXISTS (...) adds ONLY new codes
+--        without touching existing keys!
+--   Engineering Notes:
+--     • Production pipelines use MERGE (instead of INSERT) to also handle updates
+--       to existing attributes (SCD Type 1/2) — we use INSERT today to keep SQL clean.
+--     • Modern stateless ELT tools (e.g., dbt) also use deterministic hash keys
+--       like md5(line_id) as a stateless alternative to SEQUENCE!
+-- =========================================================================
+
+-- Preview A: Watch SEQUENCE keep LINE_B = 2 even after a new 'LINE_A1' arrives!
+DROP TABLE IF EXISTS demo_dim_line;
+CREATE OR REPLACE TEMP SEQUENCE demo_seq START 1;
+CREATE TEMP TABLE demo_dim_line (
+    line_key  INTEGER PRIMARY KEY DEFAULT nextval('demo_seq'),
+    line_code VARCHAR UNIQUE,
+    line_name VARCHAR
+);
+INSERT INTO demo_dim_line (line_code, line_name)
+SELECT line_id, line_name FROM stg_lines ORDER BY line_id;
+
+-- Now simulate Day 61: plant buys a new line 'LINE_A1' (alphabetically BEFORE LINE_B!)
+INSERT INTO demo_dim_line (line_code, line_name) VALUES ('LINE_A1', 'New Pilot Line A1');
+SELECT * FROM demo_dim_line ORDER BY line_key;
+-- Notice: LINE_A1 gets key 5; LINE_B stays 2 FOREVER!
+
+-- Preview B: Watch ::INTEGER cast hours * 60 into exact integer minutes (480)
+--            & compare md5() stateless hash keys!
+SELECT shift_id,
+       planned_duration_hours,
+       (planned_duration_hours * 60)::INTEGER AS planned_duration_min,
+       md5(shift_id)                          AS dbt_style_hash_key
+FROM stg_shifts;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 1 (DEMO — Run me!): Materialize Dim_Line (4 Rows)
+-- Business Goal: Create our first Conformed Dimension matching schema.dbml
+--                using a SEQUENCE surrogate key + idempotent INSERT!
+-- After running, click Refresh in the left Database Explorer -> see Dim_Line!
+-- (Bonus: Run this cell TWICE to prove WHERE NOT EXISTS creates 0 duplicates!)
+-- =========================================================================
+CREATE SEQUENCE IF NOT EXISTS seq_line_key START 1;
+
+CREATE TABLE IF NOT EXISTS Dim_Line (
+    line_key                  INTEGER PRIMARY KEY DEFAULT nextval('seq_line_key'),
+    line_code                 VARCHAR UNIQUE,
+    line_name                 VARCHAR,
+    filler_type               VARCHAR,
+    nominal_cycle_time_sec    DOUBLE,
+    hourly_operating_cost_eur DOUBLE
+);
+
+INSERT INTO Dim_Line (line_code, line_name, filler_type, nominal_cycle_time_sec, hourly_operating_cost_eur)
+SELECT s.line_id,
+       s.line_name,
+       s.filler_type,
+       s.nominal_cycle_time_sec,
+       s.hourly_operating_cost_eur
+FROM stg_lines s
+WHERE NOT EXISTS (SELECT 1 FROM Dim_Line d WHERE d.line_code = s.line_id)
+ORDER BY s.line_id;
+
+SELECT * FROM Dim_Line ORDER BY line_key;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 2 (Fill in the 4 blanks ___): Materialize Dim_Shift & Dim_Format
+-- Business Goal: Build the Shift (480 min) and Bottle Format Dimensions with
+--                immutable SEQUENCE Surrogate Keys (1, 2, 3) matching schema.dbml!
+-- =========================================================================
+CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
+
+CREATE TABLE IF NOT EXISTS Dim_Shift (
+    shift_key            INTEGER PRIMARY KEY DEFAULT nextval('___'),
+    shift_code           VARCHAR UNIQUE,
+    shift_name           VARCHAR,
+    start_time           VARCHAR,
+    end_time             VARCHAR,
+    planned_duration_min INTEGER
+);
+
+INSERT INTO Dim_Shift (shift_code, shift_name, start_time, end_time, planned_duration_min)
+SELECT s.shift_id,
+       s.shift_name,
+       s.start_time,
+       s.end_time,
+       (s.___ * 60)::INTEGER
+FROM stg_shifts s
+WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
+ORDER BY s.shift_id;
+
+CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
+
+CREATE TABLE IF NOT EXISTS Dim_Format (
+    format_key           INTEGER PRIMARY KEY DEFAULT nextval('___'),
+    format_code          VARCHAR UNIQUE,
+    format_name          VARCHAR,
+    packaging_material   VARCHAR,
+    target_hourly_output INTEGER,
+    unit_reject_cost_eur DOUBLE
+);
+
+INSERT INTO Dim_Format (format_code, format_name, packaging_material, target_hourly_output, unit_reject_cost_eur)
+SELECT f.format_code,
+       f.format_name,
+       f.packaging_material,
+       f.target_hourly_output,
+       f.unit_reject_cost_eur
+FROM ___ f
+WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
+ORDER BY f.format_code;
+
+SELECT * FROM Dim_Shift ORDER BY shift_key;
+SELECT * FROM Dim_Format ORDER BY format_key;
+
+-- %%
+-- =========================================================================
+-- NEW SQL CONCEPT #2 (SHOWCASE — Run me!): Calendar Generation & Smart Key Exception
+-- Dim_Date is the ONE famous Kimball exception where a smart integer key (20261001)
+-- beats a SEQUENCE: dates never rename, sort naturally, and make range filters readable!
+--   1. generate_series(start, end, INTERVAL '1 DAY') creates a list of dates;
+--      unnest(...) turns that list into 1 row per calendar day!
+--   2. strftime(cal_date, '%Y%m%d')::INTEGER formats 2026-10-01 -> 20261001!
+--   3. CASE WHEN ... THEN ... ELSE ... END is SQL's IF/ELSE statement
+--      (in DuckDB, dayofweek() returns 0 = Sunday and 6 = Saturday).
+-- =========================================================================
+WITH sample_5_days AS (
+    SELECT unnest(generate_series(DATE '2026-10-01', DATE '2026-10-05', INTERVAL '1 DAY'))::DATE AS cal_date
+)
+SELECT strftime(cal_date, '%Y%m%d')::INTEGER AS date_key,
+       cal_date                              AS calendar_date,
+       dayname(cal_date)                     AS day_of_week,
+       dayofweek(cal_date)                   AS dow_num,
+       CASE WHEN dayofweek(cal_date) IN (0, 6) THEN TRUE ELSE FALSE END AS is_weekend
+FROM sample_5_days;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 3 (Fill in the 2 blanks ___): Materialize 60-Day Dim_Date
+-- Business Goal: Build one conformed 60-day Calendar Dimension shared across
+--                ALL 3 Gold Fact tables, with integer YYYYMMDD smart keys!
+-- =========================================================================
+CREATE OR REPLACE TABLE Dim_Date AS
+WITH bounds AS (
+    SELECT MIN(operational_shift_date)::DATE AS min_d,
+           MAX(operational_shift_date)::DATE AS max_d
+    FROM stg_telemetry
+),
+dates AS (
+    SELECT unnest(generate_series(min_d, max_d, INTERVAL '1 DAY'))::DATE AS cal_date
+    FROM bounds
+)
+SELECT strftime(cal_date, '___')::INTEGER AS date_key,
+       cal_date                           AS calendar_date,
+       dayname(cal_date)                  AS day_of_week,
+       dayofmonth(cal_date)               AS day_of_month,
+       monthname(cal_date)                AS month_name,
+       quarter(cal_date)                  AS quarter,
+       year(cal_date)                     AS year,
+       CASE WHEN dayofweek(cal_date) IN (0, 6) THEN ___ ELSE FALSE END AS is_weekend
+FROM dates;
+
+SELECT COUNT(*) AS total_days,
+       SUM(CASE WHEN is_weekend THEN 1 ELSE 0 END) AS weekend_days,
+       MIN(date_key) AS first_key,
+       MAX(date_key) AS last_key
+FROM Dim_Date;
+
+-- %%
+-- =========================================================================
+-- NEW SQL CONCEPT #3 (SHOWCASE — Run me!): Time-Range JOINs (BETWEEN INTERVAL)
+-- To enrich each breakdown ticket in Fact_Stoppage_Events with its pre-failure
+-- machine conditions, we join on BOTH the machine AND a 2-hour lookback window:
+--     ON c.line_code = t.line_id
+--    AND t.timestamp BETWEEN (c.event_date - INTERVAL '2 HOURS') AND c.event_date
+--
+-- Preview: Inspect the exact 15-min PLC readings in the 2 hours BEFORE ticket
+--          STOP-20260021! Notice how valve_cycles_k is already past 150k!
+-- =========================================================================
+SELECT c.log_id, c.event_date AS breakdown_time,
+       t.timestamp AS plc_reading_time,
+       t.valve_cycles_k, t.delta_temp_C, t.filler_pressure_bar
+FROM stg_stoppages c
+LEFT JOIN stg_telemetry t
+    ON c.line_code = t.line_id
+   AND t.timestamp BETWEEN (c.event_date - INTERVAL '2 HOURS') AND c.event_date
+WHERE c.log_id = 'STOP-20260021'
+ORDER BY t.timestamp;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 4 (Fill in the 4 blanks ___): Materialize Fact_Stoppage_Events
+-- Business Goal: Build our Event-grain Fact table (1 row per ticket = 289 rows):
+--   • Swap text codes for integer Surrogate Keys from Dim_Line, Dim_Date, Dim_Shift!
+--   • Enrich each ticket with 2-hour pre-stoppage peak valve wear, ΔT & pressure!
+--   • Flag is_valve_wear_zone = TRUE when pre_stop_max_valve_cycles_k > 150!
+-- =========================================================================
+CREATE OR REPLACE SEQUENCE seq_log_key START 1;
+CREATE OR REPLACE TABLE Fact_Stoppage_Events AS
+WITH pre_stop AS (
+    SELECT c.log_id,
+           MAX(t.valve_cycles_k)                AS pre_stop_max_valve_cycles_k,
+           ROUND(MAX(t.delta_temp_C), 2)        AS pre_stop_max_delta_temp_C,
+           ROUND(MAX(t.filler_pressure_bar), 2) AS pre_stop_max_pressure_bar
+    FROM stg_stoppages c
+    LEFT JOIN stg_telemetry t
+        ON c.line_code = t.line_id
+       AND t.timestamp BETWEEN (c.event_date - INTERVAL '2 HOURS') AND c.event_date
+    GROUP BY c.log_id
+)
+SELECT nextval('seq_log_key')::INTEGER AS log_key,
+       c.log_id,
+       d.date_key,
+       s.shift_key,
+       l.line_key,
+       c.event_date AS event_timestamp,
+       c.stoppage_type,
+       c.root_cause,
+       c.technician_team,
+       c.downtime_min,
+       ROUND((c.downtime_min / 60.0) * l.hourly_operating_cost_eur, 2) AS downtime_cost_eur,
+       COALESCE(ps.pre_stop_max_valve_cycles_k, 0)   AS pre_stop_max_valve_cycles_k,
+       COALESCE(ps.pre_stop_max_delta_temp_C, 0.0)   AS pre_stop_max_delta_temp_C,
+       COALESCE(ps.pre_stop_max_pressure_bar, 0.0)   AS pre_stop_max_pressure_bar,
+       CASE WHEN COALESCE(ps.pre_stop_max_valve_cycles_k, 0) > ___ THEN TRUE ELSE FALSE END AS is_valve_wear_zone
+FROM stg_stoppages c
+JOIN Dim_Line  l  ON c.line_code = l.___
+JOIN Dim_Date  d  ON c.operational_shift_date::DATE = d.___
+JOIN Dim_Shift s  ON c.shift_code = s.___
+LEFT JOIN pre_stop ps ON c.log_id = ps.log_id
+ORDER BY c.event_date, c.log_id;
+
+SELECT COUNT(*) AS total_events,
+       SUM(CASE WHEN is_valve_wear_zone AND stoppage_type = 'Unplanned' THEN 1 ELSE 0 END) AS high_wear_unplanned
+FROM Fact_Stoppage_Events;
+
+-- %%
+-- =========================================================================
+-- NEW SQL CONCEPT #4 (SHOWCASE — Run me!): Window PARTITION BY + NULLIF + LEAST/GREATEST
+-- Problem: Sometimes ONE 8-hour (480 min) shift runs TWO bottle formats (e.g. PET_05
+--          then GLASS_075). Giving BOTH rows 480 min would double-count shift capacity!
+-- Solution: SUM(format_slots) OVER (PARTITION BY cal_date, shift_code, line_id)
+--           sums the total slots for THAT shift WITHOUT collapsing the format rows!
+--           • NULLIF(denom, 0) protects against divide-by-zero errors.
+--           • LEAST(a, b) / GREATEST(a, b) clamp downtime & operating time safely >= 0.
+--
+-- Preview: Watch 2 formats in the SAME shift split 480.0 min cleanly via time_share!
+-- =========================================================================
+WITH format_agg AS (
+    SELECT operational_shift_date::DATE AS cal_date, shift_code, line_id, bottle_format,
+           COUNT(*) AS format_slots
+    FROM stg_telemetry
+    GROUP BY 1, 2, 3, 4
+),
+with_share AS (
+    SELECT *,
+           SUM(format_slots) OVER (PARTITION BY cal_date, shift_code, line_id) AS shift_total_slots,
+           format_slots::DOUBLE / NULLIF(SUM(format_slots) OVER (PARTITION BY cal_date, shift_code, line_id), 0) AS time_share
+    FROM format_agg
+)
+SELECT cal_date, shift_code, line_id, bottle_format,
+       format_slots, shift_total_slots,
+       ROUND(time_share, 4)         AS time_share,
+       ROUND(480.0 * time_share, 2) AS prorated_planned_min
+FROM with_share
+WHERE time_share < 1.0
+ORDER BY cal_date, shift_code, line_id
+LIMIT 8;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 5 (Fill in the 5 blanks ___): Materialize Fact_Shift_Production
+-- Business Goal: Build our Aggregate Fact table (Grain: Date x Shift x Line x Format,
+--                1,010 rows) with exact 480.0 min pro-rated capacity AND telemetry_readings
+--                so downstream weighted sensor averages stay 100% exact inside Gold!
+-- =========================================================================
+CREATE OR REPLACE SEQUENCE seq_fact_id START 1;
+CREATE OR REPLACE TABLE Fact_Shift_Production AS
+WITH format_agg AS (
+    SELECT operational_shift_date::DATE AS cal_date, shift_code, line_id, bottle_format,
+           COUNT(*) AS format_slots,
+           SUM(bottled_units) AS bottled_units,
+           SUM(rejected_units) AS rejected_units,
+           ROUND(AVG(filler_pressure_bar), 2) AS avg_pressure_bar,
+           ROUND(AVG(pasteurizer_temp_C), 2) AS avg_pasteurizer_temp_C,
+           ROUND(AVG(delta_temp_C), 2) AS avg_delta_temp_C,
+           ROUND(AVG(valve_cycles_k), 1) AS avg_valve_cycles_k,
+           MAX(valve_cycles_k) AS max_valve_cycles_k
+    FROM stg_telemetry
+    GROUP BY 1, 2, 3, 4
+),
+prorated AS (
+    SELECT *, format_slots::DOUBLE / NULLIF(SUM(format_slots) OVER (PARTITION BY cal_date, shift_code, line_id), 0) AS time_share
+    FROM format_agg
+),
+stop_shift AS (
+    SELECT operational_shift_date::DATE AS cal_date, shift_code, line_code,
+           SUM(CASE WHEN stoppage_type = 'Unplanned' THEN downtime_min ELSE 0 END) AS unplanned_min,
+           SUM(CASE WHEN stoppage_type != 'Unplanned' THEN downtime_min ELSE 0 END) AS planned_maint_min
+    FROM stg_stoppages
+    GROUP BY 1, 2, 3
+)
+SELECT nextval('seq_fact_id')::INTEGER AS fact_id,
+       d.date_key, s.shift_key, l.line_key, fmt.format_key,
+       ROUND(480.0 * pr.time_share, 2) AS planned_time_min,
+       ROUND(LEAST(480.0 * pr.time_share, COALESCE(ss.unplanned_min, 0.0) * pr.time_share), 2) AS unplanned_downtime_min,
+       ROUND(GREATEST(0.0, (480.0 - COALESCE(ss.unplanned_min, 0.0) - COALESCE(ss.planned_maint_min, 0.0)) * pr.time_share), 2) AS operating_time_min,
+       pr.bottled_units,
+       (pr.bottled_units - pr.___) AS good_units,
+       pr.rejected_units,
+       pr.format_slots AS telemetry_readings,
+       pr.avg_pressure_bar, pr.avg_pasteurizer_temp_C, pr.avg_delta_temp_C,
+       pr.avg_valve_cycles_k, pr.max_valve_cycles_k,
+       ROUND((COALESCE(ss.unplanned_min, 0.0) * pr.time_share / 60.0) * l.hourly_operating_cost_eur, 2) AS unplanned_downtime_cost_eur,
+       ROUND(pr.rejected_units * fmt.unit_reject_cost_eur, 2) AS reject_material_cost_eur
+FROM prorated pr
+JOIN Dim_Date   d   ON pr.cal_date = d.___
+JOIN Dim_Shift  s   ON pr.shift_code = s.___
+JOIN Dim_Line   l   ON pr.line_id = l.___
+JOIN Dim_Format fmt ON pr.bottle_format = fmt.___
+LEFT JOIN stop_shift ss
+       ON pr.cal_date = ss.cal_date
+      AND pr.shift_code = ss.shift_code
+      AND pr.line_id = ss.line_code
+ORDER BY pr.cal_date, pr.shift_code, pr.line_id, pr.bottle_format;
+
+SELECT COUNT(*) AS fact_rows,
+       SUM(bottled_units) AS total_bottles,
+       ROUND(SUM(planned_time_min), 1) AS total_planned_min
+FROM Fact_Shift_Production;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 6 (Fill in the 4 blanks ___): Materialize Atomic Fact_Telemetry_15min
+-- Kimball Principle: Analytical Convenience > Avoiding Duplication!
+-- Keeping BOTH Fact_Telemetry_15min (23k atomic 15-min rows) AND Fact_Shift_Production
+-- (1,010 shift-format rows) inside Gold means BI & Plotly charts NEVER reach back to Silver!
+-- =========================================================================
+CREATE OR REPLACE SEQUENCE seq_telemetry_key START 1;
+CREATE OR REPLACE TABLE Fact_Telemetry_15min AS
+SELECT nextval('seq_telemetry_key')::INTEGER AS telemetry_key,
+       d.date_key, s.shift_key, l.line_key, fmt.format_key,
+       t.timestamp AS event_timestamp,
+       t.ambient_temp_C, t.pasteurizer_temp_C, t.delta_temp_C,
+       t.conveyor_speed_bpm, t.filler_pressure_bar, t.valve_cycles_k,
+       t.bottled_units, t.rejected_units, t.is_imputed_flag
+FROM stg_telemetry t
+JOIN Dim_Date   d   ON t.operational_shift_date::DATE = d.___
+JOIN Dim_Shift  s   ON t.shift_code = s.___
+JOIN Dim_Line   l   ON t.line_id = l.___
+JOIN Dim_Format fmt ON t.bottle_format = fmt.___
+ORDER BY t.timestamp, t.line_id;
+
+SELECT COUNT(*) AS atomic_rows,
+       SUM(CASE WHEN is_imputed_flag THEN 1 ELSE 0 END) AS imputed_temps,
+       MAX(valve_cycles_k) AS max_valve_k
+FROM Fact_Telemetry_15min;
+
+-- %%
+-- =========================================================================
+-- GOLD AUDIT (DEMO — Run Each Check!): Referential Integrity & 480-Min Proof
+-- Before leaving DuckDB Console, run TWO essential warehouse engineering audits:
+--   Audit A: Orphan Foreign-Key Check (LEFT JOIN ... WHERE dim.key IS NULL) -> MUST be 0!
+--   Audit B: Exact 480.0-min Shift Capacity Invariant -> MAX error MUST be < 0.05 min!
+-- =========================================================================
+
+-- Audit A: Check for orphan FKs across Fact_Shift_Production (expect 0!)
+SELECT COUNT(*) AS orphan_fk_rows
+FROM Fact_Shift_Production f
+LEFT JOIN Dim_Date   d   ON f.date_key = d.date_key
+LEFT JOIN Dim_Shift  s   ON f.shift_key = s.shift_key
+LEFT JOIN Dim_Line   l   ON f.line_key = l.line_key
+LEFT JOIN Dim_Format fmt ON f.format_key = fmt.format_key
+WHERE d.date_key IS NULL OR s.shift_key IS NULL OR l.line_key IS NULL OR fmt.format_key IS NULL;
+
+-- Audit B: Verify every (date, shift, line) sums to exact 480.0 planned_time_min!
+SELECT COUNT(*) AS total_line_shifts,
+       ROUND(MIN(shift_planned_min), 2) AS min_shift_min,
+       ROUND(MAX(shift_planned_min), 2) AS max_shift_min,
+       ROUND(MAX(ABS(shift_planned_min - 480.0)), 4) AS max_error_from_480
+FROM (
+    SELECT date_key, shift_key, line_key, SUM(planned_time_min) AS shift_planned_min
+    FROM Fact_Shift_Production
+    GROUP BY 1, 2, 3
+);

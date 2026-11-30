@@ -1,0 +1,165 @@
+-- %%
+-- 💡 MISSION 2 (HINT & SOLUTION) — Top 5 Longest Unplanned Breakdowns
+-- TARGET: All 5 rows should show downtime_min = 180 (3 full hours!).
+-- HINT: Filter stoppage_type = 'Unplanned', sort by downtime_min DESC, LIMIT 5.
+--
+-- SOLUTION:
+-- SELECT log_id, line_code, root_cause, downtime_min
+-- FROM stg_stoppages
+-- WHERE stoppage_type = 'Unplanned'
+-- ORDER BY downtime_min DESC, log_id
+-- LIMIT 5;
+
+-- %%
+-- 💡 MISSION 3 (HINT & SOLUTION) — Unplanned Downtime & MTTR by Line
+-- TARGET: Surprise! LINE_B is #1 with 81 stops and 8,385 min (nearly 2x LINE_A's 4,755 min!).
+-- HINT: SUM(downtime_min) | GROUP BY line_code | ORDER BY total_min DESC.
+--
+-- SOLUTION:
+-- SELECT line_code,
+--        COUNT(*)                    AS stoppages,
+--        SUM(downtime_min)           AS total_min,
+--        ROUND(AVG(downtime_min), 2) AS mttr_min
+-- FROM stg_stoppages
+-- WHERE stoppage_type = 'Unplanned'
+-- GROUP BY line_code
+-- ORDER BY total_min DESC;
+
+-- %%
+-- 💡 MISSION 4A (HINT & SOLUTION) — Chronic Root Causes (> 20 Stops)
+-- TARGET: Exactly 2 causes survive: Filler Valve Seal Leak (106 stops, 12,030 min)
+--         and Pasteurizer Thermal Trip (91 stops, 9,660 min).
+-- HINT: COUNT(*) AS incident_count | SUM(downtime_min) AS total_min |
+--       WHERE stoppage_type = 'Unplanned' | GROUP BY root_cause | HAVING COUNT(*) > 20.
+--
+-- SOLUTION:
+-- SELECT root_cause,
+--        COUNT(*)          AS incident_count,
+--        SUM(downtime_min) AS total_min
+-- FROM stg_stoppages
+-- WHERE stoppage_type = 'Unplanned'
+-- GROUP BY root_cause
+-- HAVING COUNT(*) > 20
+-- ORDER BY total_min DESC;
+
+-- %%
+-- 💡 MISSION 4B (HINT & SOLUTION) — Unplanned Downtime by Work Shift
+-- TARGET: Night shift S3 is #1 worst with 72 stops & 7,920 min (vs S1 Morning: 6,660 min)!
+-- HINT: SELECT shift_code | WHERE stoppage_type = 'Unplanned' | GROUP BY shift_code.
+--
+-- SOLUTION:
+-- SELECT shift_code,
+--        COUNT(*)                    AS stoppages,
+--        SUM(downtime_min)           AS total_min,
+--        ROUND(AVG(downtime_min), 2) AS mttr_min
+-- FROM stg_stoppages
+-- WHERE stoppage_type = 'Unplanned'
+-- GROUP BY shift_code
+-- ORDER BY total_min DESC;
+
+-- %%
+-- 💡 MISSION 5 (HINT & SOLUTION) — INNER JOIN Downtime Cost in Euros
+-- TARGET: LINE_B is #1 at €29,347.50 (€10k more than LINE_A's €19,020.00!).
+-- HINT: l.hourly_operating_cost_eur | INNER JOIN stg_lines l ON s.line_code = l.line_id.
+--
+-- SOLUTION:
+-- SELECT s.line_code,
+--        l.line_name,
+--        l.filler_type,
+--        COUNT(*)                                                             AS stoppages,
+--        SUM(s.downtime_min)                                                  AS total_min,
+--        ROUND(SUM((s.downtime_min / 60.0) * l.hourly_operating_cost_eur), 2) AS downtime_cost_eur
+-- FROM stg_stoppages s
+-- INNER JOIN stg_lines l
+--     ON s.line_code = l.line_id
+-- WHERE s.stoppage_type = 'Unplanned'
+-- GROUP BY s.line_code, l.line_name, l.filler_type
+-- ORDER BY downtime_cost_eur DESC;
+
+-- %%
+-- 💡 MISSION 6B (HINT & SOLUTION) — CTE + LEFT JOIN + % Clean Shifts
+-- TARGET: total_line_shifts = 720 | shifts_with_stoppage = 210 | clean_shifts = 510 |
+--         pct_clean_shifts = 70.83% | total_unplanned_min = 22,260.
+--         (Try temporarily changing LEFT -> INNER to see 510 clean shifts vanish and pct drop to 0%!)
+-- HINT: Fill COALESCE(st.unplanned_min, 0) and LEFT JOIN shift_stops st.
+--
+-- SOLUTION:
+-- WITH all_line_shifts AS (
+--     SELECT DISTINCT operational_shift_date, shift_code, line_id
+--     FROM stg_telemetry
+-- ),
+-- shift_stops AS (
+--     SELECT operational_shift_date, shift_code, line_code,
+--            SUM(downtime_min) AS unplanned_min
+--     FROM stg_stoppages
+--     WHERE stoppage_type = 'Unplanned'
+--     GROUP BY operational_shift_date, shift_code, line_code
+-- )
+-- SELECT COUNT(*)                                                          AS total_line_shifts,
+--        COUNT(st.unplanned_min)                                           AS shifts_with_stoppage,
+--        COUNT(*) - COUNT(st.unplanned_min)                                AS clean_shifts,
+--        ROUND((COUNT(*) - COUNT(st.unplanned_min)) * 100.0 / COUNT(*), 2) AS pct_clean_shifts,
+--        SUM(COALESCE(st.unplanned_min, 0))                                AS total_unplanned_min
+-- FROM all_line_shifts ls
+-- LEFT JOIN shift_stops st
+--     ON ls.operational_shift_date = st.operational_shift_date
+--    AND ls.shift_code = st.shift_code
+--    AND ls.line_id = st.line_code;
+
+-- %%
+-- 💡 MISSION 6C (HINT & SOLUTION) — Pareto % Share Using Two CTEs
+-- TARGET: Filler Valve Seal Leak = 54.04% | Pasteurizer Thermal Trip = 43.40%
+--         (Together = 97.44% of all unplanned downtime! Remaining 2 causes = 1.35% & 1.21%.)
+-- HINT: stoppage_type = 'Unplanned' | SUM(total_min) AS plant_total_min | g.plant_total_min.
+--
+-- SOLUTION:
+-- WITH cause_totals AS (
+--     SELECT root_cause,
+--            COUNT(*)          AS incident_count,
+--            SUM(downtime_min) AS total_min
+--     FROM stg_stoppages
+--     WHERE stoppage_type = 'Unplanned'
+--     GROUP BY root_cause
+-- ),
+-- grand_total AS (
+--     SELECT SUM(total_min) AS plant_total_min
+--     FROM cause_totals
+-- )
+-- SELECT c.root_cause,
+--        c.incident_count,
+--        c.total_min,
+--        ROUND(c.total_min * 100.0 / g.plant_total_min, 2) AS downtime_share_pct
+-- FROM cause_totals c
+-- CROSS JOIN grand_total g
+-- ORDER BY c.total_min DESC;
+
+-- %%
+-- 💡 SPEED SPRINT #1 (HINT & SOLUTION) — Reject Rate by Bottle Format
+-- TARGET: GLASS_075 (Amber Glass 450g) = 4.29% reject rate (more than 2x PET_05 1.84% / PET_15 1.87%!).
+-- HINT: FROM stg_formats f LEFT JOIN stg_telemetry t ON f.format_code = t.bottle_format.
+--
+-- SOLUTION:
+-- SELECT f.format_code,
+--        f.packaging_material,
+--        SUM(t.bottled_units)                                           AS total_bottled,
+--        SUM(t.rejected_units)                                          AS total_rejected,
+--        ROUND(SUM(t.rejected_units) * 100.0 / SUM(t.bottled_units), 2) AS reject_rate_pct
+-- FROM stg_formats f
+-- LEFT JOIN stg_telemetry t
+--     ON f.format_code = t.bottle_format
+-- GROUP BY f.format_code, f.packaging_material
+-- ORDER BY reject_rate_pct DESC;
+
+-- %%
+-- 💡 SPEED SPRINT #2 (HINT & SOLUTION) — Maintenance Team Unplanned Workload
+-- TARGET: Maint_Mechanical absorbs 21,690 min (97.4%) vs Maint_Controls 570 min!
+-- HINT: WHERE stoppage_type = 'Unplanned' | GROUP BY technician_team.
+--
+-- SOLUTION:
+-- SELECT technician_team,
+--        COUNT(*)          AS stoppages,
+--        SUM(downtime_min) AS total_min
+-- FROM stg_stoppages
+-- WHERE stoppage_type = 'Unplanned'
+-- GROUP BY technician_team
+-- ORDER BY total_min DESC;
