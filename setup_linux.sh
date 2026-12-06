@@ -8,8 +8,9 @@
 #   - Works both inside an already cloned repo and standalone via curl | bash
 #   - Checks/installs Python 3.11-3.13 (preferred for binary wheels) WITH venv & ensurepip
 #   - Detects/installs Visual Studio Code and verifies Python, Jupyter & Data Wrangler extensions
-#   - Creates .venv inside ~/Courses/ife_bi_bigdata_student_YYYY-MM-DD, installs wheels,
-#     registers the Jupyter kernel, and configures VS Code settings
+#   - Creates/reuses shared ~/Courses/.venv across weekly session folders, skips pip
+#     downloads when packages are already satisfied, registers the Jupyter kernel,
+#     and configures VS Code settings
 # ==============================================================================
 
 set -euo pipefail
@@ -542,38 +543,110 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# STEP 5: Create Virtual Environment (.venv) & Install Dependencies
+# STEP 5: Create / Reuse Shared Virtual Environment (.venv) & Install Dependencies
 # ------------------------------------------------------------------------------
-step "STEP 5: Creating Virtual Environment (.venv) & Installing Packages"
+step "STEP 5: Checking Shared Virtual Environment (~/Courses/.venv) & Packages"
 
 cd "$REPO_ROOT"
-VENV_DIR="${REPO_ROOT}/.venv"
+if [ -n "${IFE_VENV_DIR:-}" ]; then
+    VENV_DIR="$IFE_VENV_DIR"
+    mkdir -p "$(dirname "$VENV_DIR")"
+else
+    COURSES_DIR="${HOME}/Courses"
+    mkdir -p "$COURSES_DIR"
+    VENV_DIR="${COURSES_DIR}/.venv"
+fi
 VENV_PYTHON="${VENV_DIR}/bin/python"
+HOST_PY_MINOR="$("$PYTHON_EXE" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+
+# Validate existing shared .venv (guards against half-created venvs or uninstalled base Python)
+VENV_HEALTHY=0
+if [ -x "$VENV_PYTHON" ]; then
+    if "$VENV_PYTHON" -c "import sys; v=sys.version_info; ok = sys.prefix != getattr(sys, 'base_prefix', sys.prefix) and (((3, 11) <= v < (3, 14)) or f'{v.major}.{v.minor}' == sys.argv[1]); sys.exit(0 if ok else 1)" "$HOST_PY_MINOR" >/dev/null 2>&1; then
+        VENV_HEALTHY=1
+    fi
+fi
+
+VENV_CREATED=0
+if [ "$VENV_HEALTHY" -eq 0 ]; then
+    if [ -e "$VENV_DIR" ]; then
+        info "Existing shared .venv at ${VENV_DIR} is incomplete or incompatible; recreating a clean .venv..."
+        rm -rf "$VENV_DIR"
+    fi
+    info "Creating shared virtual environment in ${VENV_DIR}..."
+    "$PYTHON_EXE" -m venv "$VENV_DIR"
+    VENV_CREATED=1
+else
+    ok "Reusing existing shared virtual environment: ${VENV_DIR}"
+fi
 
 if [ ! -x "$VENV_PYTHON" ]; then
-    info "Creating virtual environment in ${VENV_DIR}..."
-    "$PYTHON_EXE" -m venv .venv
+    err "Failed to create .venv at ${VENV_DIR}"
+    exit 1
+fi
+
+# Verify pip is present inside shared .venv
+if ! "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+    info "pip not found inside .venv; bootstrapping with ensurepip..."
+    "$VENV_PYTHON" -m ensurepip --upgrade
 fi
 
 ok "Virtual environment ready: ${VENV_PYTHON}"
 
-info "Upgrading pip and installing course packages (using pre-built binary wheels)..."
-"$VENV_PYTHON" -m pip install --upgrade pip
-"$VENV_PYTHON" -m pip install --prefer-binary -r requirements.txt ipykernel
+# Fast offline dependency check: skip pip completely when shared .venv already satisfies requirements.txt
+DEPS_STATUS=2
+REPAIR_PKGS=""
+if [ "$VENV_CREATED" -eq 0 ] && [ -f "${REPO_ROOT}/verify_environment.py" ]; then
+    info "Checking whether required Python packages are already installed in shared .venv..."
+    CHECK_OUT=""
+    DEPS_STATUS=0
+    CHECK_OUT="$("$VENV_PYTHON" "${REPO_ROOT}/verify_environment.py" --check-deps 2>&1)" || DEPS_STATUS=$?
+    while IFS= read -r _line; do
+        case "$_line" in
+            REPAIR_PACKAGES:*)
+                REPAIR_PKGS="${_line#REPAIR_PACKAGES:}"
+                ;;
+            *)
+                [ -n "$_line" ] && printf '%s\n' "$_line"
+                ;;
+        esac
+    done <<< "$CHECK_OUT"
+fi
 
-info "Registering .venv as a Jupyter Notebook Kernel..."
+if [ "$DEPS_STATUS" -eq 0 ]; then
+    ok "Skipping pip download — shared .venv already has all required Python packages."
+else
+    if [ "$VENV_CREATED" -eq 1 ]; then
+        info "Upgrading pip inside new shared .venv..."
+        PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --upgrade pip --retries 5 --timeout 60 || \
+            info "pip self-upgrade failed; continuing with existing pip in .venv."
+    fi
+
+    if [ "$DEPS_STATUS" -eq 3 ] && [ -n "$REPAIR_PKGS" ]; then
+        info "Repairing broken package(s) in shared .venv: ${REPAIR_PKGS}..."
+        read -r -a _repair_arr <<< "$REPAIR_PKGS"
+        if ! PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --force-reinstall --retries 10 --timeout 60 "${_repair_arr[@]}"; then
+            info "Package repair failed. Retrying once..."
+            sleep 3
+            PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --force-reinstall --retries 10 --timeout 60 "${_repair_arr[@]}"
+        fi
+    else
+        info "Installing missing or updated course packages into shared .venv (using pre-built binary wheels)..."
+        if ! PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --retries 10 --timeout 60 -r requirements.txt ipykernel; then
+            info "Package installation failed. Retrying once..."
+            sleep 3
+            PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --retries 10 --timeout 60 -r requirements.txt ipykernel
+        fi
+    fi
+    ok "All required Python packages are installed in shared .venv."
+fi
+
+info "Registering shared .venv as a Jupyter Notebook Kernel..."
 "$VENV_PYTHON" -m ipykernel install --user --name "ife-bi-venv" --display-name "Python (.venv - BI & Big Data)"
 ok "Jupyter Kernel registered."
 
-mkdir -p "${REPO_ROOT}/.vscode"
-cat > "${REPO_ROOT}/.vscode/settings.json" << 'EOF'
-{
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
-    "python.terminal.activateEnvironment": true,
-    "jupyter.jupyterServerType": "local"
-}
-EOF
-ok "Configured .vscode/settings.json to auto-select .venv interpreter."
+"$VENV_PYTHON" -c "import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); data = {'python.defaultInterpreterPath': sys.argv[2], 'python.terminal.activateEnvironment': True, 'python.terminal.activateEnvInCurrentTerminal': True, 'jupyter.jupyterServerType': 'local'}; p.write_text(json.dumps(data, indent=4) + '\n', encoding='utf-8')" "${REPO_ROOT}/.vscode/settings.json" "$VENV_PYTHON"
+ok "Configured .vscode/settings.json to auto-select shared .venv interpreter."
 
 # ------------------------------------------------------------------------------
 # STEP 6: Verify Environment & Raw Bronze Datasets

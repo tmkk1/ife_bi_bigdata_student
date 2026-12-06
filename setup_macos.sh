@@ -8,7 +8,8 @@
 #   - Works WITH or WITHOUT Xcode Command Line Tools (avoids the 20-minute
 #     Xcode CLT download trap by using official universal2 binaries & curl/unzip
 #     when Xcode CLT is absent!)
-#   - Installs Python 3.12, VS Code, .venv, course libraries, and Jupyter kernel
+#   - Installs Python 3.12, VS Code, shared ~/Courses/.venv, course libraries, and Jupyter kernel
+#   - Skips pip downloads and VS Code extension reinstalls when already satisfied
 # ==============================================================================
 
 set -euo pipefail
@@ -82,6 +83,14 @@ step "STEP 2: Checking Python Installation (Requires Python 3.11+)"
 PYTHON_EXE=""
 
 find_valid_python() {
+    local mode="${1:-preferred}"
+    local py_check
+    if [ "$mode" = "any" ]; then
+        py_check="import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+    else
+        py_check="import sys, venv, ensurepip; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)"
+    fi
+
     local candidates=(
         "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3"
         "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"
@@ -102,7 +111,7 @@ find_valid_python() {
 
     for cand in "${candidates[@]}"; do
         if [ -x "$cand" ]; then
-            if "$cand" -c "import sys, venv; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+            if "$cand" -c "$py_check" >/dev/null 2>&1; then
                 PYTHON_EXE="$cand"
                 return 0
             fi
@@ -111,8 +120,8 @@ find_valid_python() {
     return 1
 }
 
-if ! find_valid_python; then
-    info "Python 3.11+ not found. Installing official Python 3.12 (universal2 macOS package, no Xcode required)..."
+if ! find_valid_python "preferred"; then
+    info "Python 3.11-3.13 not found. Installing official Python 3.12 (universal2 macOS package, no Xcode required)..."
     PKG_URL="https://www.python.org/ftp/python/3.12.7/python-3.12.7-macos11.pkg"
     PKG_PATH="/tmp/python-3.12.7-macos11.pkg"
     curl -fSL "$PKG_URL" -o "$PKG_PATH"
@@ -131,7 +140,7 @@ if ! find_valid_python; then
         sh "$CERT_CMD" >/dev/null 2>&1 || true
     fi
 
-    find_valid_python || true
+    find_valid_python "preferred" || find_valid_python "any" || true
 fi
 
 if [ -z "$PYTHON_EXE" ]; then
@@ -179,11 +188,18 @@ fi
 CODE_CLI="${CODE_APP}/Contents/Resources/app/bin/code"
 if [ -x "$CODE_CLI" ]; then
     ok "VS Code found at: ${CODE_APP}"
-    info "Installing required VS Code extensions (Python, Jupyter & Data Wrangler)..."
-    "$CODE_CLI" --install-extension ms-python.python --force >/dev/null 2>&1 || true
-    "$CODE_CLI" --install-extension ms-toolsai.jupyter --force >/dev/null 2>&1 || true
-    "$CODE_CLI" --install-extension ms-toolsai.datawrangler --force >/dev/null 2>&1 || true
-    ok "VS Code Python, Jupyter & Data Wrangler extensions installed."
+    info "Checking required VS Code extensions (Python, Jupyter & Data Wrangler)..."
+    INSTALLED_EXTS="$("$CODE_CLI" --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    for ext in "ms-python.python" "ms-toolsai.jupyter" "ms-toolsai.datawrangler"; do
+        ext_lower="$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')"
+        if printf '%s\n' "$INSTALLED_EXTS" | grep -qx "$ext_lower"; then
+            ok "VS Code extension already installed: ${ext}"
+        else
+            info "Installing VS Code extension: ${ext}..."
+            "$CODE_CLI" --install-extension "$ext" --force >/dev/null 2>&1 || true
+        fi
+    done
+    ok "VS Code Python, Jupyter & Data Wrangler extensions ready."
 else
     info "VS Code CLI binary not found; you can install extensions manually inside VS Code."
 fi
@@ -275,46 +291,117 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# STEP 5: Create Virtual Environment (.venv) & Install Dependencies
+# STEP 5: Create / Reuse Shared Virtual Environment (.venv) & Install Dependencies
 # ------------------------------------------------------------------------------
-step "STEP 5: Creating Virtual Environment (.venv) & Installing Packages"
+step "STEP 5: Checking Shared Virtual Environment (~/Courses/.venv) & Packages"
 
 case "$REPO_ROOT" in
     "${HOME}/Documents"|"${HOME}/Documents/"*)
         info "Note: Your course folder is inside ~/Documents."
-        info "If iCloud 'Desktop & Documents Folders' is enabled, macOS may offload files inside .venv."
-        info "Recommended location if you notice missing packages later: ${HOME}/Courses/${TARGET_DIR_NAME}"
+        info "If iCloud 'Desktop & Documents Folders' is enabled, macOS may offload files."
+        info "Recommended location: ${HOME}/Courses/${TARGET_DIR_NAME}"
         ;;
 esac
 
 cd "$REPO_ROOT"
-VENV_DIR="${REPO_ROOT}/.venv"
+if [ -n "${IFE_VENV_DIR:-}" ]; then
+    VENV_DIR="$IFE_VENV_DIR"
+    mkdir -p "$(dirname "$VENV_DIR")"
+else
+    COURSES_DIR="${HOME}/Courses"
+    mkdir -p "$COURSES_DIR"
+    VENV_DIR="${COURSES_DIR}/.venv"
+fi
 VENV_PYTHON="${VENV_DIR}/bin/python"
 
+# Validate existing shared .venv (guards against half-created venvs or uninstalled base Python)
+VENV_HEALTHY=0
+if [ -x "$VENV_PYTHON" ]; then
+    if "$VENV_PYTHON" -c "import sys; v=sys.version_info; ok = sys.prefix != getattr(sys, 'base_prefix', sys.prefix) and (((3, 11) <= v < (3, 14)) or f'{v.major}.{v.minor}' == sys.argv[1]); sys.exit(0 if ok else 1)" "$PY_SHORT_VER" >/dev/null 2>&1; then
+        VENV_HEALTHY=1
+    fi
+fi
+
+VENV_CREATED=0
+if [ "$VENV_HEALTHY" -eq 0 ]; then
+    if [ -e "$VENV_DIR" ]; then
+        info "Existing shared .venv at ${VENV_DIR} is incomplete or incompatible; recreating a clean .venv..."
+        rm -rf "$VENV_DIR"
+    fi
+    info "Creating shared virtual environment in ${VENV_DIR}..."
+    "$PYTHON_EXE" -m venv "$VENV_DIR"
+    VENV_CREATED=1
+else
+    ok "Reusing existing shared virtual environment: ${VENV_DIR}"
+fi
+
 if [ ! -x "$VENV_PYTHON" ]; then
-    info "Creating virtual environment in ${VENV_DIR}..."
-    "$PYTHON_EXE" -m venv .venv
+    err "Failed to create .venv at ${VENV_DIR}"
+    exit 1
+fi
+
+# Verify pip is present inside shared .venv
+if ! "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+    info "pip not found inside .venv; bootstrapping with ensurepip..."
+    "$VENV_PYTHON" -m ensurepip --upgrade
 fi
 
 ok "Virtual environment ready: ${VENV_PYTHON}"
 
-info "Upgrading pip and installing course packages (using pre-built binary wheels)..."
-"$VENV_PYTHON" -m pip install --upgrade pip
-"$VENV_PYTHON" -m pip install --prefer-binary -r requirements.txt ipykernel
+# Fast offline dependency check: skip pip completely when shared .venv already satisfies requirements.txt
+DEPS_STATUS=2
+REPAIR_PKGS=""
+if [ "$VENV_CREATED" -eq 0 ] && [ -f "${REPO_ROOT}/verify_environment.py" ]; then
+    info "Checking whether required Python packages are already installed in shared .venv..."
+    CHECK_OUT=""
+    DEPS_STATUS=0
+    CHECK_OUT="$("$VENV_PYTHON" "${REPO_ROOT}/verify_environment.py" --check-deps 2>&1)" || DEPS_STATUS=$?
+    while IFS= read -r _line; do
+        case "$_line" in
+            REPAIR_PACKAGES:*)
+                REPAIR_PKGS="${_line#REPAIR_PACKAGES:}"
+                ;;
+            *)
+                [ -n "$_line" ] && printf '%s\n' "$_line"
+                ;;
+        esac
+    done <<< "$CHECK_OUT"
+fi
 
-info "Registering .venv as a Jupyter Notebook Kernel..."
+if [ "$DEPS_STATUS" -eq 0 ]; then
+    ok "Skipping pip download — shared .venv already has all required Python packages."
+else
+    if [ "$VENV_CREATED" -eq 1 ]; then
+        info "Upgrading pip inside new shared .venv..."
+        PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --upgrade pip --retries 5 --timeout 60 || \
+            info "pip self-upgrade failed; continuing with existing pip in .venv."
+    fi
+
+    if [ "$DEPS_STATUS" -eq 3 ] && [ -n "$REPAIR_PKGS" ]; then
+        info "Repairing broken package(s) in shared .venv: ${REPAIR_PKGS}..."
+        read -r -a _repair_arr <<< "$REPAIR_PKGS"
+        if ! PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --force-reinstall --retries 10 --timeout 60 "${_repair_arr[@]}"; then
+            info "Package repair failed. Retrying once..."
+            sleep 3
+            PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --force-reinstall --retries 10 --timeout 60 "${_repair_arr[@]}"
+        fi
+    else
+        info "Installing missing or updated course packages into shared .venv (using pre-built binary wheels)..."
+        if ! PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --retries 10 --timeout 60 -r requirements.txt ipykernel; then
+            info "Package installation failed. Retrying once..."
+            sleep 3
+            PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 "$VENV_PYTHON" -m pip install --prefer-binary --retries 10 --timeout 60 -r requirements.txt ipykernel
+        fi
+    fi
+    ok "All required Python packages are installed in shared .venv."
+fi
+
+info "Registering shared .venv as a Jupyter Notebook Kernel..."
 "$VENV_PYTHON" -m ipykernel install --user --name "ife-bi-venv" --display-name "Python (.venv - BI & Big Data)"
 ok "Jupyter Kernel registered."
 
-mkdir -p "${REPO_ROOT}/.vscode"
-cat > "${REPO_ROOT}/.vscode/settings.json" << 'EOF'
-{
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
-    "python.terminal.activateEnvironment": true,
-    "jupyter.jupyterServerType": "local"
-}
-EOF
-ok "Configured .vscode/settings.json to auto-select .venv interpreter."
+"$VENV_PYTHON" -c "import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); data = {'python.defaultInterpreterPath': sys.argv[2], 'python.terminal.activateEnvironment': True, 'python.terminal.activateEnvInCurrentTerminal': True, 'jupyter.jupyterServerType': 'local'}; p.write_text(json.dumps(data, indent=4) + '\n', encoding='utf-8')" "${REPO_ROOT}/.vscode/settings.json" "$VENV_PYTHON"
+ok "Configured .vscode/settings.json to auto-select shared .venv interpreter."
 
 # ------------------------------------------------------------------------------
 # STEP 6: Verify Environment & Raw Bronze Datasets

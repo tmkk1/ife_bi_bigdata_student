@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Automated Student Environment Setup Script for Windows 10 & Windows 11
     Course: Business Intelligence and Big Data Analysis (01 31 0367 00) - IFE, TUL
@@ -6,13 +6,14 @@
     1. Evaluates local Windows environment (OS build, PowerShell ExecutionPolicy, Git, Python, VS Code).
     2. Installs Python 3.12, Git, and VS Code automatically if missing or outdated.
     3. Clones or updates the student course repository so everyone has the exact same folder structure.
-    4. Creates a local virtual environment (.venv) and installs all required Python packages + Jupyter kernel.
+    4. Creates or reuses a shared virtual environment (%USERPROFILE%\Courses\.venv) and installs only missing/updated Python packages + Jupyter kernel.
     5. Configures VS Code settings & extensions (Python + Jupyter) and verifies raw Bronze datasets.
 #>
 
 param(
     [string]$RepoUrl = "https://github.com/tmkk1/ife_bi_bigdata_student.git",
-    [string]$TargetDirName = ""
+    [string]$TargetDirName = "",
+    [string]$VenvDir = ""
 )
 
 if (-not $TargetDirName) {
@@ -64,7 +65,7 @@ try {
     $upPolicy = [string](Get-ExecutionPolicy -Scope UserPolicy)
     if ($mpPolicy -in @("Restricted", "AllSigned") -or $upPolicy -in @("Restricted", "AllSigned")) {
         Write-Info "PowerShell ExecutionPolicy is restricted by Group Policy (MachinePolicy=$mpPolicy, UserPolicy=$upPolicy)."
-        Write-Info "If .venv does not auto-activate in VS Code terminal, run commands directly with: .\.venv\Scripts\python.exe"
+        Write-Info "If .venv does not auto-activate in VS Code terminal, run commands directly with: $env:USERPROFILE\Courses\.venv\Scripts\python.exe"
     } elseif ($cuPolicy -in @("RemoteSigned", "Unrestricted", "Bypass")) {
         Write-Ok "PowerShell ExecutionPolicy is '$cuPolicy' for CurrentUser."
     } else {
@@ -387,27 +388,74 @@ if ((Test-Path (Join-Path $scriptDir "requirements.txt")) -and (Test-Path (Join-
 }
 
 # ---------------------------------------------------------------------------
-# STEP 5: Create Virtual Environment (.venv) & Install Dependencies
+# STEP 5: Create / Reuse Shared Virtual Environment (.venv) & Install Dependencies
 # ---------------------------------------------------------------------------
-Write-Step "STEP 5: Creating Virtual Environment (.venv) & Installing Packages"
+Write-Step "STEP 5: Checking Shared Virtual Environment (Courses\.venv) & Packages"
 
-if ($repoRoot -like "*OneDrive*") {
-    Write-Info "Note: Your course folder appears to be inside OneDrive ($repoRoot)."
-    Write-Info "OneDrive sync can sometimes lock or offload .venv files. Recommended location: $env:USERPROFILE\Courses\$TargetDirName"
+if ($VenvDir) {
+    $venvDir = $VenvDir
+    $venvParent = Split-Path -Parent $venvDir
+    if ($venvParent -and -not (Test-Path $venvParent)) {
+        New-Item -ItemType Directory -Path $venvParent -Force | Out-Null
+    }
+} else {
+    $coursesDir = Join-Path $env:USERPROFILE "Courses"
+    if (-not (Test-Path $coursesDir)) {
+        try { New-Item -ItemType Directory -Path $coursesDir -Force | Out-Null } catch {}
+    }
+    if (-not $coursesDir -or -not (Test-Path $coursesDir)) {
+        $coursesDir = $HOME
+    }
+    $venvDir = Join-Path $coursesDir ".venv"
+}
+
+if ($repoRoot -like "*OneDrive*" -or $venvDir -like "*OneDrive*") {
+    Write-Info "Note: A course path appears to be inside OneDrive ($repoRoot)."
+    Write-Info "OneDrive sync can sometimes lock or offload files. Recommended location: $env:USERPROFILE\Courses\$TargetDirName"
 }
 
 Push-Location $repoRoot
-$venvDir = Join-Path $repoRoot ".venv"
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
 
-if (-not (Test-Path $venvPython)) {
-    Write-Info "Creating virtual environment in $venvDir..."
-    & $pythonExe -m venv .venv
+# Validate existing shared .venv (guards against half-created venvs or uninstalled base Python)
+$venvCheckCode = "import sys; ok = sys.prefix != getattr(sys, 'base_prefix', sys.prefix) and (3,11) <= sys.version_info < (3,14) and sys.maxsize > 2**32; sys.exit(0 if ok else 1)"
+$venvHealthy = $false
+if (Test-Path $venvPython) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $venvPython -c $venvCheckCode 2>$null | Out-Null
+        $venvHealthy = ($LASTEXITCODE -eq 0)
+    } catch {
+        $venvHealthy = $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+$venvCreatedThisRun = $false
+if (-not $venvHealthy) {
+    if (Test-Path $venvDir) {
+        Write-Info "Existing shared .venv at $venvDir is incomplete or incompatible; recreating a clean .venv..."
+        try {
+            Remove-Item -Path $venvDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Err "Could not remove broken .venv at $venvDir ($($_.Exception.Message))."
+            Write-Info "Please close VS Code and any open terminals using .venv, delete '$venvDir', and re-run setup."
+            Pop-Location
+            if ($MyInvocation.MyCommand.Path) { exit 1 } else { return }
+        }
+    }
+    Write-Info "Creating shared virtual environment in $venvDir..."
+    & $pythonExe -m venv $venvDir
     if ($LASTEXITCODE -ne 0) {
         Write-Err "Virtual environment creation failed (exit code $LASTEXITCODE)."
         Pop-Location
         if ($MyInvocation.MyCommand.Path) { exit 1 } else { return }
     }
+    $venvCreatedThisRun = $true
+} else {
+    Write-Ok "Reusing existing shared virtual environment: $venvDir"
 }
 
 if (-not (Test-Path $venvPython)) {
@@ -418,57 +466,104 @@ if (-not (Test-Path $venvPython)) {
 
 # Verify pip is present inside .venv (guards against half-created venvs where ensurepip failed)
 $hasVenvPip = $false
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 try {
     & $venvPython -m pip --version 2>$null | Out-Null
     $hasVenvPip = ($LASTEXITCODE -eq 0)
 } catch {
     $hasVenvPip = $false
+} finally {
+    $ErrorActionPreference = $prevEap
 }
 if (-not $hasVenvPip) {
     Write-Info "pip not found inside .venv; bootstrapping with ensurepip..."
     & $venvPython -m ensurepip --upgrade
     if ($LASTEXITCODE -ne 0) {
-        Write-Err "pip is not available inside $venvDir. Delete the .venv folder and re-run setup."
+        Write-Err "pip is not available inside $venvDir. Delete '$venvDir' and re-run setup."
         Pop-Location
         if ($MyInvocation.MyCommand.Path) { exit 1 } else { return }
     }
 }
 Write-Ok "Virtual environment ready: $venvPython"
 
-# Neutralize user-level PIP_USER / pip.ini user=true overrides that break installs inside .venv
-$prevPipUser = $env:PIP_USER
-$prevPipReqVenv = $env:PIP_REQUIRE_VIRTUALENV
-try {
-    $env:PIP_USER = "0"
-    $env:PIP_REQUIRE_VIRTUALENV = "0"
-
-    Write-Info "Upgrading pip and installing course requirements (pandas, duckdb, pyarrow, plotly, jupyter, ipykernel)..."
-    & $venvPython -m pip install --upgrade pip --retries 5 --timeout 60
-    if ($LASTEXITCODE -ne 0) {
-        Write-Info "pip self-upgrade returned exit code $LASTEXITCODE; continuing with existing pip in .venv."
+# Fast offline dependency check: skip pip completely when shared .venv already satisfies requirements.txt
+$depsStatus = 2
+$repairPackages = @()
+$verifyScript = Join-Path $repoRoot "verify_environment.py"
+if (-not $venvCreatedThisRun -and (Test-Path $verifyScript)) {
+    Write-Info "Checking whether required Python packages are already installed in shared .venv..."
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $checkOutput = @(& $venvPython $verifyScript --check-deps 2>&1)
+        $depsStatus = $LASTEXITCODE
+        foreach ($line in $checkOutput) {
+            $s = $line.ToString()
+            if ($s -like "REPAIR_PACKAGES:*") {
+                $pkgStr = $s.Substring("REPAIR_PACKAGES:".Length).Trim()
+                if ($pkgStr) {
+                    $repairPackages = @($pkgStr.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries))
+                }
+            } elseif ($s) {
+                Write-Host $s
+            }
+        }
+    } catch {
+        $depsStatus = 2
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
-
-    $pipInstallArgs = @("-m", "pip", "install", "--prefer-binary", "--retries", "10", "--timeout", "60", "-r", "requirements.txt", "ipykernel")
-    & $venvPython @pipInstallArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Info "Package installation returned exit code $LASTEXITCODE. Retrying once..."
-        Start-Sleep -Seconds 3
-        & $venvPython @pipInstallArgs
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "Failed to install required Python packages into .venv (exit code $LASTEXITCODE)."
-        Write-Host "  Manual retry command (no terminal activation needed):" -ForegroundColor Yellow
-        Write-Host "    `"$venvPython`" -m pip install --prefer-binary -r requirements.txt ipykernel" -ForegroundColor Yellow
-        Pop-Location
-        if ($MyInvocation.MyCommand.Path) { exit 1 } else { return }
-    }
-    Write-Ok "All required Python packages installed into .venv."
-} finally {
-    if ($null -eq $prevPipUser) { Remove-Item Env:PIP_USER -ErrorAction SilentlyContinue } else { $env:PIP_USER = $prevPipUser }
-    if ($null -eq $prevPipReqVenv) { Remove-Item Env:PIP_REQUIRE_VIRTUALENV -ErrorAction SilentlyContinue } else { $env:PIP_REQUIRE_VIRTUALENV = $prevPipReqVenv }
 }
 
-Write-Info "Registering .venv as a Jupyter Notebook Kernel..."
+if ($depsStatus -eq 0) {
+    Write-Ok "Skipping pip download — shared .venv already has all required Python packages."
+} else {
+    # Neutralize user-level PIP_USER / pip.ini user=true overrides that break installs inside .venv
+    $prevPipUser = $env:PIP_USER
+    $prevPipReqVenv = $env:PIP_REQUIRE_VIRTUALENV
+    try {
+        $env:PIP_USER = "0"
+        $env:PIP_REQUIRE_VIRTUALENV = "0"
+
+        if ($venvCreatedThisRun) {
+            Write-Info "Upgrading pip inside new shared .venv..."
+            & $venvPython -m pip install --upgrade pip --retries 5 --timeout 60
+            if ($LASTEXITCODE -ne 0) {
+                Write-Info "pip self-upgrade returned exit code $LASTEXITCODE; continuing with existing pip in .venv."
+            }
+        }
+
+        if ($depsStatus -eq 3 -and $repairPackages.Count -gt 0) {
+            Write-Info "Repairing broken package(s) in shared .venv: $($repairPackages -join ', ')..."
+            $pipInstallArgs = @("-m", "pip", "install", "--prefer-binary", "--force-reinstall", "--retries", "10", "--timeout", "60") + $repairPackages
+        } else {
+            Write-Info "Installing missing or updated course requirements into shared .venv..."
+            $pipInstallArgs = @("-m", "pip", "install", "--prefer-binary", "--retries", "10", "--timeout", "60", "-r", "requirements.txt", "ipykernel")
+        }
+
+        & $venvPython @pipInstallArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Info "Package installation returned exit code $LASTEXITCODE. Retrying once..."
+            Start-Sleep -Seconds 3
+            & $venvPython @pipInstallArgs
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "Failed to install required Python packages into shared .venv (exit code $LASTEXITCODE)."
+            Write-Info "If a file-lock / Access Denied error appeared, close VS Code and re-run setup."
+            Write-Host "  Manual retry command (no terminal activation needed):" -ForegroundColor Yellow
+            Write-Host "    `"$venvPython`" -m pip install --prefer-binary -r requirements.txt ipykernel" -ForegroundColor Yellow
+            Pop-Location
+            if ($MyInvocation.MyCommand.Path) { exit 1 } else { return }
+        }
+        Write-Ok "All required Python packages are installed in shared .venv."
+    } finally {
+        if ($null -eq $prevPipUser) { Remove-Item Env:PIP_USER -ErrorAction SilentlyContinue } else { $env:PIP_USER = $prevPipUser }
+        if ($null -eq $prevPipReqVenv) { Remove-Item Env:PIP_REQUIRE_VIRTUALENV -ErrorAction SilentlyContinue } else { $env:PIP_REQUIRE_VIRTUALENV = $prevPipReqVenv }
+    }
+}
+
+Write-Info "Registering shared .venv as a Jupyter Notebook Kernel..."
 & $venvPython -m ipykernel install --user --name "ife-bi-venv" --display-name "Python (.venv - BI & Big Data)"
 if ($LASTEXITCODE -ne 0) {
     Write-Err "Failed to register Jupyter kernel (exit code $LASTEXITCODE)."
@@ -477,21 +572,16 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Jupyter Kernel registered."
 
-# Configure VS Code workspace settings so .venv is selected automatically
+# Configure VS Code workspace settings so shared .venv is selected automatically (UTF-8 JSON, safely escaped)
 $vscodeDir = Join-Path $repoRoot ".vscode"
-if (-not (Test-Path $vscodeDir)) {
-    New-Item -ItemType Directory -Path $vscodeDir | Out-Null
+$settingsPath = Join-Path $vscodeDir "settings.json"
+$writeSettingsCode = "import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); data = {'python.defaultInterpreterPath': sys.argv[2], 'python.terminal.activateEnvironment': True, 'python.terminal.activateEnvInCurrentTerminal': True, 'jupyter.jupyterServerType': 'local'}; p.write_text(json.dumps(data, indent=4) + '\n', encoding='utf-8')"
+& $venvPython -c $writeSettingsCode $settingsPath $venvPython
+if ($LASTEXITCODE -ne 0) {
+    Write-Info "Could not write .vscode/settings.json automatically; you can select '$venvPython' in VS Code."
+} else {
+    Write-Ok "Configured .vscode/settings.json to auto-select shared .venv interpreter."
 }
-$settingsJson = @'
-{
-    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
-    "python.terminal.activateEnvironment": true,
-    "python.terminal.activateEnvInCurrentTerminal": true,
-    "jupyter.jupyterServerType": "local"
-}
-'@
-[System.IO.File]::WriteAllText((Join-Path $vscodeDir "settings.json"), $settingsJson, (New-Object System.Text.UTF8Encoding($false)))
-Write-Ok "Configured .vscode/settings.json to auto-select .venv interpreter."
 
 # ---------------------------------------------------------------------------
 # STEP 6: Verify Environment & Raw Bronze Datasets

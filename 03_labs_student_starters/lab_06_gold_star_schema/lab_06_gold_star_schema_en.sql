@@ -1,24 +1,21 @@
 -- %%
 -- =========================================================================
--- NEW SQL CONCEPT #1 (SHOWCASE — Run Each Block with Cmd/Ctrl+Shift+Enter!)
+-- NEW SQL CONCEPT #1A (SHOWCASE — Run me!): Immutable Surrogate Keys with SEQUENCE
 -- How do real Data Warehouses create IMMUTABLE Surrogate Keys?
 --   Why NOT ROW_NUMBER() OVER (ORDER BY line_id)?
 --     If 'LINE_A1' is added next month, alphabetical re-numbering shifts LINE_B
 --     from key 2 -> 3, silently corrupting every historical Fact row pointing to 2!
---   Real Kimball Standard — SEQUENCE + CREATE TABLE + Idempotent INSERT:
+--   Real Kimball Standard — SEQUENCE + CREATE TABLE + ON CONFLICT DO NOTHING:
 --     1. CREATE SEQUENCE seq_... START 1 -> auto-incrementing integer generator.
 --     2. CREATE TABLE ... (key INTEGER PRIMARY KEY DEFAULT nextval('seq_...'), code VARCHAR UNIQUE)
 --        matches your schema.dbml constraints 1-to-1!
---     3. INSERT INTO ... SELECT ... WHERE NOT EXISTS (...) adds ONLY new codes
---        without touching existing keys!
---   Engineering Notes:
---     • Production pipelines use MERGE (instead of INSERT) to also handle updates
---       to existing attributes (SCD Type 1/2) — we use INSERT today to keep SQL clean.
---     • Modern stateless ELT tools (e.g., dbt) also use deterministic hash keys
---       like md5(line_id) as a stateless alternative to SEQUENCE!
+--     3. INSERT INTO ... SELECT ... ON CONFLICT (code) DO NOTHING uses the UNIQUE
+--        constraint to skip already-loaded codes without touching existing keys!
+--   Engineering Note: Production pipelines use MERGE (instead of INSERT) to also
+--     update changed attributes (SCD Type 1/2) — we use INSERT today to keep SQL clean.
 -- =========================================================================
 
--- Preview A: Watch SEQUENCE keep LINE_B = 2 even after a new 'LINE_A1' arrives!
+-- Watch SEQUENCE keep LINE_B = 2 even after a new 'LINE_A1' arrives!
 DROP TABLE IF EXISTS demo_dim_line;
 CREATE OR REPLACE TEMP SEQUENCE demo_seq START 1;
 CREATE TEMP TABLE demo_dim_line (
@@ -34,8 +31,13 @@ INSERT INTO demo_dim_line (line_code, line_name) VALUES ('LINE_A1', 'New Pilot L
 SELECT * FROM demo_dim_line ORDER BY line_key;
 -- Notice: LINE_A1 gets key 5; LINE_B stays 2 FOREVER!
 
--- Preview B: Watch ::INTEGER cast hours * 60 into exact integer minutes (480)
---            & compare md5() stateless hash keys!
+-- %%
+-- =========================================================================
+-- NEW SQL CONCEPT #1B (SHOWCASE — Run me!): Type Casting (::INTEGER) & md5() Hash Keys
+--   • ::INTEGER casts hours * 60 into an exact integer duration (480 min).
+--   • Modern stateless ELT tools (e.g., dbt) also use deterministic hash keys
+--     like md5(shift_id) as a stateless alternative to SEQUENCE!
+-- =========================================================================
 SELECT shift_id,
        planned_duration_hours,
        (planned_duration_hours * 60)::INTEGER AS planned_duration_min,
@@ -46,9 +48,9 @@ FROM stg_shifts;
 -- =========================================================================
 -- GOLD BUILD 1 (DEMO — Run me!): Materialize Dim_Line (4 Rows)
 -- Business Goal: Create our first Conformed Dimension matching schema.dbml
---                using a SEQUENCE surrogate key + idempotent INSERT!
+--                using a SEQUENCE surrogate key + UNIQUE + ON CONFLICT DO NOTHING!
 -- After running, click Refresh in the left Database Explorer -> see Dim_Line!
--- (Bonus: Run this cell TWICE to prove WHERE NOT EXISTS creates 0 duplicates!)
+-- (Bonus: Run this cell TWICE to prove ON CONFLICT (line_code) DO NOTHING creates 0 duplicates!)
 -- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_line_key START 1;
 
@@ -68,16 +70,16 @@ SELECT s.line_id,
        s.nominal_cycle_time_sec,
        s.hourly_operating_cost_eur
 FROM stg_lines s
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Line d WHERE d.line_code = s.line_id)
-ORDER BY s.line_id;
+ORDER BY s.line_id
+ON CONFLICT (line_code) DO NOTHING;
 
 SELECT * FROM Dim_Line ORDER BY line_key;
 
 -- %%
 -- =========================================================================
--- GOLD BUILD 2 (Fill in the 4 blanks ___): Materialize Dim_Shift & Dim_Format
--- Business Goal: Build the Shift (480 min) and Bottle Format Dimensions with
---                immutable SEQUENCE Surrogate Keys (1, 2, 3) matching schema.dbml!
+-- GOLD BUILD 2A (Fill in the 2 blanks ___): Materialize Dim_Shift (3 Rows)
+-- Business Goal: Build the Work Shift Dimension (480 min) with immutable
+--                SEQUENCE Surrogate Keys (1, 2, 3) matching schema.dbml!
 -- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
 
@@ -97,9 +99,17 @@ SELECT s.shift_id,
        s.end_time,
        (s.___ * 60)::INTEGER
 FROM stg_shifts s
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
-ORDER BY s.shift_id;
+ORDER BY s.shift_id
+ON CONFLICT (shift_code) DO NOTHING;
 
+SELECT * FROM Dim_Shift ORDER BY shift_key;
+
+-- %%
+-- =========================================================================
+-- GOLD BUILD 2B (Fill in the 2 blanks ___): Materialize Dim_Format (3 Rows)
+-- Business Goal: Build the Bottle Format Dimension with immutable
+--                SEQUENCE Surrogate Keys (1, 2, 3) matching schema.dbml!
+-- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
 
 CREATE TABLE IF NOT EXISTS Dim_Format (
@@ -118,10 +128,9 @@ SELECT f.format_code,
        f.target_hourly_output,
        f.unit_reject_cost_eur
 FROM ___ f
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
-ORDER BY f.format_code;
+ORDER BY f.format_code
+ON CONFLICT (format_code) DO NOTHING;
 
-SELECT * FROM Dim_Shift ORDER BY shift_key;
 SELECT * FROM Dim_Format ORDER BY format_key;
 
 -- %%
@@ -369,13 +378,9 @@ FROM Fact_Telemetry_15min;
 
 -- %%
 -- =========================================================================
--- GOLD AUDIT (DEMO — Run Each Check!): Referential Integrity & 480-Min Proof
--- Before leaving DuckDB Console, run TWO essential warehouse engineering audits:
---   Audit A: Orphan Foreign-Key Check (LEFT JOIN ... WHERE dim.key IS NULL) -> MUST be 0!
---   Audit B: Exact 480.0-min Shift Capacity Invariant -> MAX error MUST be < 0.05 min!
+-- GOLD AUDIT A (DEMO — Run me!): Referential Integrity (Orphan FK Check -> 0!)
+-- Check for orphan foreign keys across Fact_Shift_Production (expect 0!).
 -- =========================================================================
-
--- Audit A: Check for orphan FKs across Fact_Shift_Production (expect 0!)
 SELECT COUNT(*) AS orphan_fk_rows
 FROM Fact_Shift_Production f
 LEFT JOIN Dim_Date   d   ON f.date_key = d.date_key
@@ -384,7 +389,12 @@ LEFT JOIN Dim_Line   l   ON f.line_key = l.line_key
 LEFT JOIN Dim_Format fmt ON f.format_key = fmt.format_key
 WHERE d.date_key IS NULL OR s.shift_key IS NULL OR l.line_key IS NULL OR fmt.format_key IS NULL;
 
--- Audit B: Verify every (date, shift, line) sums to exact 480.0 planned_time_min!
+-- %%
+-- =========================================================================
+-- GOLD AUDIT B (DEMO — Run me!): Exact 480.0-Min Shift Capacity Invariant
+-- Verify every (date, shift, line) sums to exact 480.0 planned_time_min
+-- (MAX error from 480.0 MUST be < 0.05 min!).
+-- =========================================================================
 SELECT COUNT(*) AS total_line_shifts,
        ROUND(MIN(shift_planned_min), 2) AS min_shift_min,
        ROUND(MAX(shift_planned_min), 2) AS max_shift_min,

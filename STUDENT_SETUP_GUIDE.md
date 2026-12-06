@@ -6,16 +6,16 @@
 
 ---
 
-## 🚀 Option A: Automated 1-Step Setup (Recommended — Takes ~3 Minutes)
+## 🚀 Option A: Automated 1-Step Setup (Recommended — ~3 Min First Time, ~10 Seconds Weekly)
 
 Instead of manually downloading files from MS Teams and configuring paths by hand, run our automated setup script. It will automatically:
-1. Check your operating system (Windows 10/11 or macOS Intel/Apple Silicon).
+1. Check your operating system (Windows 10/11, macOS Intel/Apple Silicon, or Linux).
 2. Install **Python 3.12** and **Visual Studio Code** if you don't already have them.
 3. Download the official **Student Course Repository** into a fresh dated folder (`~/Courses/ife_bi_bigdata_student_YYYY-MM-DD` on macOS/Linux or `%USERPROFILE%\Courses\ife_bi_bigdata_student_YYYY-MM-DD` on Windows), carrying forward any `sandbox_outputs/*.parquet` files from your previous lab session.
-4. Create an isolated **Virtual Environment (`.venv`)** and install all required libraries (`pandas`, `numpy`, `openpyxl`, `duckdb`, `pyarrow`, `plotly`, `jupyterlab`, `ipykernel`).
-5. Register the `.venv` Jupyter Kernel, configure VS Code extensions (`Python`, `Jupyter`, `Data Wrangler`), and verify that all raw **Bronze case study datasets** are in place.
+4. Create or reuse a **shared Virtual Environment (`~/Courses/.venv` on macOS/Linux or `%USERPROFILE%\Courses\.venv` on Windows)** and install all required libraries (`pandas`, `numpy`, `openpyxl`, `duckdb`, `pyarrow`, `plotly`, `streamlit`, `jupyterlab`, `ipykernel`). On subsequent weekly runs, if all libraries are already installed, **`pip` downloads are skipped completely** (and if a new library is added to `requirements.txt`, only that new package is installed).
+5. Register the shared `.venv` Jupyter Kernel, configure VS Code extensions (`Python`, `Jupyter`, `Data Wrangler`), and verify that all raw **Bronze case study datasets** are in place.
 
-> **Updating Before Each Lab:** Simply re-run the **Method 1** one-line command below at the start of any lab session. It creates a new dated folder (`_YYYY-MM-DD`, or `_v2` if run twice the same day) and opens it in VS Code—so your earlier lab folders and edits remain completely intact if you ever want to revisit them!
+> **Updating Before Each Lab:** Simply re-run the **Method 1** one-line command below at the start of any lab session. It creates a new dated folder (`_YYYY-MM-DD`, or `_v2` if run twice the same day), reuses your shared `Courses/.venv` without re-downloading Python libraries, and opens the new folder in VS Code—so your earlier lab folders and edits remain completely intact!
 
 ---
 
@@ -189,7 +189,7 @@ python verify_environment.py
 | **macOS:** `SSL: CERTIFICATE_VERIFY_FAILED` when running `pip install` | Official `python.org` macOS installer needs its root certificates initialized. | Run: `sh "/Applications/Python 3.12/Install Certificates.command"` in Terminal. |
 | **Linux (Ubuntu/Debian):** `The virtual environment was not created successfully because ensurepip is not available` | Debian/Ubuntu splits the `venv` module out of base Python. | Run `sudo apt-get install -y python3-venv` (or run `./setup_linux.sh`), remove any half-created `.venv`, and retry. |
 | **macOS / Windows:** Imports inside `.venv` hang or fail with `ModuleNotFoundError` after closing the laptop | Project was placed inside iCloud `~/Documents` or OneDrive `Documents`, which offloaded files inside `.venv`. | Move the course folder to `~/Courses` (macOS) or `C:\Users\<you>\Courses` (Windows) and delete/recreate `.venv`. |
-| **VS Code (Windows):** `.venv` is missing from **Select Kernel** or not activated in the terminal | VS Code opened the new dated folder in **Restricted Mode** (untrusted), or extensions were updated while VS Code was already open. | Click **"Restricted Mode"** (bottom-left status bar) ➔ **"Trust"** (check parent folder `Courses`), then restart VS Code. To install/verify without terminal activation, run `.\.venv\Scripts\python.exe -m pip install --prefer-binary -r requirements.txt ipykernel` and `.\.venv\Scripts\python.exe verify_environment.py`. |
+| **VS Code (Windows):** `.venv` is missing from **Select Kernel** or not activated in the terminal | VS Code opened the new dated folder in **Restricted Mode** (untrusted), or extensions were updated while VS Code was already open. | Click **"Restricted Mode"** (bottom-left status bar) ➔ **"Trust"** (check parent folder `Courses`), then restart VS Code. To install/verify without terminal activation, run `"%USERPROFILE%\Courses\.venv\Scripts\python.exe" -m pip install --prefer-binary -r requirements.txt ipykernel` and `"%USERPROFILE%\Courses\.venv\Scripts\python.exe" verify_environment.py`. |
 | **VS Code:** Running a cell says *"Running cells with '.venv' requires the ipykernel package"* | `ipykernel` is missing or the wrong kernel is selected. | Activate `.venv` in terminal and run `pip install ipykernel`, then click the kernel name in the top-right of the notebook and pick `.venv`. |
 | **Notebook:** `Raw Bronze Directory exists: False` or `FileNotFoundError` | You opened a single downloaded `.ipynb` file outside the repo structure, or raw data wasn't generated. | Open the entire `ife_bi_bigdata_student` folder in VS Code (`File ➔ Open Folder...`) and run `python verify_environment.py`. |
 

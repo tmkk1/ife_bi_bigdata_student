@@ -1,17 +1,17 @@
 -- %%
 -- =========================================================================
--- MISSION 0 (START HERE — Your Very First SQL Query! No GROUP BY yet!)
--- Business Goal: Before computing any KPIs, inspect our bottling lines and
---                preview a few raw breakdown tickets on LINE_B.
--- Console Tip: Highlight ANY single query below and press Cmd+Shift+Enter (Mac)
---              or Ctrl+Shift+Enter (Windows/Linux) to run ONLY the highlighted part!
+-- MISSION 0A (START HERE — Your Very First SQL Query! SELECT ... FROM ...)
+-- Business Goal: Before computing any KPIs, inspect our 4 bottling lines
+--                and their hourly operating costs.
 -- =========================================================================
-
--- 0A. Read specific columns from a table (SELECT ... FROM ...)
 SELECT line_id, line_name, filler_type, hourly_operating_cost_eur
 FROM stg_lines;
 
--- 0B. Filter rows (WHERE) and preview just 5 rows (LIMIT)
+-- %%
+-- =========================================================================
+-- MISSION 0B (WHERE + LIMIT — Filter Rows & Preview Top 5)
+-- Business Goal: Preview 5 raw breakdown tickets on LINE_B.
+-- =========================================================================
 SELECT log_id, operational_shift_date, shift_code, line_code, root_cause, downtime_min
 FROM stg_stoppages
 WHERE line_code = 'LINE_B'
@@ -93,7 +93,7 @@ ORDER BY total_min DESC;
 
 -- %%
 -- =========================================================================
--- JOIN TYPES PRIMER (Read & Run Demo before Missions 5–6!)
+-- JOIN TYPES PRIMER — Step 1 (Read & Run Demo before Missions 5–6!)
 --   1. INNER JOIN      -> Keep ONLY rows that match in BOTH tables (A ∩ B).
 --   2. LEFT JOIN       -> Keep ALL rows from the LEFT table; fill NULLs if
 --                         no match exists on the right (use COALESCE(..., 0)!).
@@ -102,17 +102,20 @@ ORDER BY total_min DESC;
 --
 -- Mini-Demo (Smoking Gun!): Did EVERY bottling line get Preventive maintenance?
 --   Step 1: Filter Preventive logs cleanly with WHERE into view stg_preventive_stops.
---   Step 2: Compare INNER JOIN vs LEFT JOIN on pure key match (l.line_id = p.line_code)!
---           (Highlight each block + press Cmd+Shift+Enter / Ctrl+Shift+Enter!)
 -- =========================================================================
-
--- Step 1: Isolate Preventive maintenance logs using a standard WHERE clause
 CREATE OR REPLACE VIEW stg_preventive_stops AS
 SELECT log_id, line_code, root_cause, downtime_min
 FROM stg_stoppages
 WHERE stoppage_type = 'Preventive';
 
--- Step 2A (INNER JOIN): ONLY 3 lines appear — LINE_B SILENTLY DISAPPEARS!
+SELECT * FROM stg_preventive_stops LIMIT 5;
+
+-- %%
+-- =========================================================================
+-- JOIN TYPES PRIMER — Step 2A (INNER JOIN — Watch LINE_B Disappear!)
+-- Notice: ONLY 3 lines appear — LINE_B SILENTLY DISAPPEARS because it had
+--         zero Preventive maintenance rows to match!
+-- =========================================================================
 SELECT l.line_id, l.line_name, COUNT(p.log_id) AS preventive_overhauls
 FROM stg_lines l
 INNER JOIN stg_preventive_stops p
@@ -120,7 +123,11 @@ INNER JOIN stg_preventive_stops p
 GROUP BY l.line_id, l.line_name
 ORDER BY l.line_id;
 
--- Step 2B (LEFT JOIN): ALL 4 lines survive — exposing LINE_B = 0 preventive overhauls!
+-- %%
+-- =========================================================================
+-- JOIN TYPES PRIMER — Step 2B (LEFT JOIN — Exposes LINE_B = 0 Overhauls!)
+-- Notice: ALL 4 lines survive — exposing LINE_B = 0 preventive overhauls!
+-- =========================================================================
 SELECT l.line_id, l.line_name, COUNT(p.log_id) AS preventive_overhauls
 FROM stg_lines l
 LEFT JOIN stg_preventive_stops p
@@ -150,25 +157,23 @@ ORDER BY downtime_cost_eur DESC;
 
 -- %%
 -- =========================================================================
--- MISSION 6A (CTE Building Blocks — Demo, Highlight & Run Each Block!)
+-- MISSION 6A — Block 1 (CTE Building Block: all_line_shifts -> 720 Rows!)
 -- Business Goal: The Plant Director asks:
 --   "Over 60 days, what % of our scheduled shifts ran COMPLETELY breakdown-free?"
 --
--- To answer this cleanly, we need TWO building blocks before joining:
---   Block 1: Every scheduled (date, shift, line) that ran -> 720 total line-shifts.
---   Block 2: Total unplanned downtime per (date, shift, line) -> only 210 shifts!
---
--- Tip: Highlight Block 1 and press Cmd/Ctrl+Shift+Enter, then highlight Block 2 and
---      press Cmd/Ctrl+Shift+Enter! In Mission 6B, we wrap both blocks inside a CTE
---      (WITH name AS (...)) — think of a CTE as a temporary named worksheet!
+-- Block 1 lists every scheduled (date, shift, line) that ran -> 720 total line-shifts.
+-- In Mission 6B, we wrap Block 1 and Block 2 inside a CTE (WITH name AS (...))!
 -- =========================================================================
-
--- Block 1 (all_line_shifts): How many unique line-shifts ran in 60 days? (720 rows!)
 SELECT DISTINCT operational_shift_date, shift_code, line_id
 FROM stg_telemetry
 ORDER BY 1, 2, 3;
 
--- Block 2 (shift_stops): Which line-shifts had an unplanned breakdown? (210 rows!)
+-- %%
+-- =========================================================================
+-- MISSION 6A — Block 2 (CTE Building Block: shift_stops -> 210 Rows!)
+-- Block 2 sums unplanned downtime per (date, shift, line) -> only 210 shifts
+-- had a breakdown (meaning 510 shifts ran completely clean!).
+-- =========================================================================
 SELECT operational_shift_date, shift_code, line_code,
        SUM(downtime_min) AS unplanned_min
 FROM stg_stoppages

@@ -1,24 +1,21 @@
 -- %%
 -- =========================================================================
--- NOUVELLE NOTION SQL #1 (DÉMO — Exécutez chaque bloc avec Cmd/Ctrl+Shift+Entrée !)
+-- NOUVELLE NOTION SQL #1A (DÉMO — Exécutez !) : Clés de substitution immuables (SEQUENCE)
 -- Comment un vrai Data Warehouse crée-t-il des clés de substitution IMMUABLES ?
 --   Pourquoi PAS ROW_NUMBER() OVER (ORDER BY line_id) ?
 --     Si 'LINE_A1' arrive le mois prochain, un re-numérotage alphabétique décale LINE_B
 --     de 2 -> 3 et corrompt silencieusement toutes les lignes de Faits historiques pointant sur 2 !
---   Standard Kimball — SEQUENCE + CREATE TABLE + INSERT idempotent :
+--   Standard Kimball — SEQUENCE + CREATE TABLE + ON CONFLICT DO NOTHING :
 --     1. CREATE SEQUENCE seq_... START 1 -> générateur d'entiers auto-incrémenté.
 --     2. CREATE TABLE ... (key INTEGER PRIMARY KEY DEFAULT nextval('seq_...'), code VARCHAR UNIQUE)
 --        reprend 1 pour 1 vos contraintes schema.dbml !
---     3. INSERT INTO ... SELECT ... WHERE NOT EXISTS (...) ajoute UNIQUEMENT les nouveaux
---        codes sans jamais déplacer les clés existantes !
---   Notes d'ingénierie :
---     • En production, on utilise MERGE (au lieu d'INSERT) pour gérer aussi les mises à jour
---       d'attributs (SCD Type 1/2) — nous gardons INSERT aujourd'hui par clarté pédagogique.
---     • Les pipelines ELT modernes (ex. dbt) utilisent aussi des clés de hachage déterministes
---       comme md5(line_id) en alternative sans état aux SEQUENCE !
+--     3. INSERT INTO ... SELECT ... ON CONFLICT (code) DO NOTHING s'appuie sur la
+--        contrainte UNIQUE pour ignorer les codes déjà chargés sans toucher aux clés existantes !
+--   Note d'ingénierie : En production, on utilise MERGE (au lieu d'INSERT) pour gérer aussi
+--     les mises à jour d'attributs (SCD Type 1/2) — nous gardons INSERT aujourd'hui par clarté.
 -- =========================================================================
 
--- Aperçu A : Voyez SEQUENCE conserver LINE_B = 2 même après l'arrivée de 'LINE_A1' !
+-- Voyez SEQUENCE conserver LINE_B = 2 même après l'arrivée de 'LINE_A1' !
 DROP TABLE IF EXISTS demo_dim_line;
 CREATE OR REPLACE TEMP SEQUENCE demo_seq START 1;
 CREATE TEMP TABLE demo_dim_line (
@@ -34,8 +31,13 @@ INSERT INTO demo_dim_line (line_code, line_name) VALUES ('LINE_A1', 'Nouvelle Li
 SELECT * FROM demo_dim_line ORDER BY line_key;
 -- Observez : LINE_A1 reçoit la clé 5 ; LINE_B reste 2 POUR TOUJOURS !
 
--- Aperçu B : Observer ::INTEGER convertir heures * 60 en entier exact (480)
---            et comparer avec une clé de hachage md5() façon dbt !
+-- %%
+-- =========================================================================
+-- NOUVELLE NOTION SQL #1B (DÉMO — Exécutez !) : Typage (::INTEGER) & clés md5()
+--   • ::INTEGER convertit heures * 60 en entier exact (480 min).
+--   • Les pipelines ELT modernes (ex. dbt) utilisent aussi des clés de hachage
+--     déterministes comme md5(shift_id) en alternative sans état aux SEQUENCE !
+-- =========================================================================
 SELECT shift_id,
        planned_duration_hours,
        (planned_duration_hours * 60)::INTEGER AS planned_duration_min,
@@ -46,9 +48,9 @@ FROM stg_shifts;
 -- =========================================================================
 -- CONSTRUCTION GOLD 1 (DÉMO — Exécutez !) : Matérialiser Dim_Line (4 lignes)
 -- Objectif métier : Créer notre première Dimension Conforme fidèle à schema.dbml
---                   avec clé de substitution SEQUENCE + INSERT idempotent !
+--                   avec SEQUENCE + UNIQUE + ON CONFLICT DO NOTHING !
 -- Après exécution, cliquez Rafraîchir dans l'explorateur à gauche -> Dim_Line !
--- (Bonus : Relancez cette cellule DEUX fois -> WHERE NOT EXISTS crée 0 doublon !)
+-- (Bonus : Relancez cette cellule DEUX fois -> ON CONFLICT (line_code) DO NOTHING crée 0 doublon !)
 -- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_line_key START 1;
 
@@ -68,16 +70,16 @@ SELECT s.line_id,
        s.nominal_cycle_time_sec,
        s.hourly_operating_cost_eur
 FROM stg_lines s
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Line d WHERE d.line_code = s.line_id)
-ORDER BY s.line_id;
+ORDER BY s.line_id
+ON CONFLICT (line_code) DO NOTHING;
 
 SELECT * FROM Dim_Line ORDER BY line_key;
 
 -- %%
 -- =========================================================================
--- CONSTRUCTION GOLD 2 (Complétez les 4 trous ___) : Dim_Shift & Dim_Format
--- Objectif métier : Matérialiser les Dimensions Poste (480 min) et Format avec
---                   leurs clés SEQUENCE immuables (1, 2, 3) fidèles à schema.dbml !
+-- CONSTRUCTION GOLD 2A (Complétez les 2 trous ___) : Matérialiser Dim_Shift (3 lignes)
+-- Objectif métier : Matérialiser la Dimension Poste (480 min) avec ses
+--                   clés SEQUENCE immuables (1, 2, 3) fidèles à schema.dbml !
 -- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
 
@@ -97,9 +99,17 @@ SELECT s.shift_id,
        s.end_time,
        (s.___ * 60)::INTEGER
 FROM stg_shifts s
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
-ORDER BY s.shift_id;
+ORDER BY s.shift_id
+ON CONFLICT (shift_code) DO NOTHING;
 
+SELECT * FROM Dim_Shift ORDER BY shift_key;
+
+-- %%
+-- =========================================================================
+-- CONSTRUCTION GOLD 2B (Complétez les 2 trous ___) : Matérialiser Dim_Format (3 lignes)
+-- Objectif métier : Matérialiser la Dimension Format Bouteille avec ses
+--                   clés SEQUENCE immuables (1, 2, 3) fidèles à schema.dbml !
+-- =========================================================================
 CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
 
 CREATE TABLE IF NOT EXISTS Dim_Format (
@@ -118,10 +128,9 @@ SELECT f.format_code,
        f.target_hourly_output,
        f.unit_reject_cost_eur
 FROM ___ f
-WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
-ORDER BY f.format_code;
+ORDER BY f.format_code
+ON CONFLICT (format_code) DO NOTHING;
 
-SELECT * FROM Dim_Shift ORDER BY shift_key;
 SELECT * FROM Dim_Format ORDER BY format_key;
 
 -- %%
@@ -369,13 +378,9 @@ FROM Fact_Telemetry_15min;
 
 -- %%
 -- =========================================================================
--- AUDIT GOLD (DÉMO — Exécutez chaque bloc !) : Intégrité Référentielle & 480 Min
--- Avant de quitter la Console DuckDB, exécutez DEUX audits d'entrepôt essentiels :
---   Audit A : Clés étrangères orphelines (LEFT JOIN ... WHERE dim.key IS NULL) -> 0 !
---   Audit B : Invariant 480,0 min par poste -> écart maximal < 0,05 min !
+-- AUDIT GOLD A (DÉMO — Exécutez !) : Intégrité Référentielle (0 clé orpheline !)
+-- Contrôler l'absence de clés étrangères orphelines dans Fact_Shift_Production (cible : 0 !).
 -- =========================================================================
-
--- Audit A : Contrôler l'absence de clés orphelines dans Fact_Shift_Production (cible : 0 !)
 SELECT COUNT(*) AS orphan_fk_rows
 FROM Fact_Shift_Production f
 LEFT JOIN Dim_Date   d   ON f.date_key = d.date_key
@@ -384,7 +389,12 @@ LEFT JOIN Dim_Line   l   ON f.line_key = l.line_key
 LEFT JOIN Dim_Format fmt ON f.format_key = fmt.format_key
 WHERE d.date_key IS NULL OR s.shift_key IS NULL OR l.line_key IS NULL OR fmt.format_key IS NULL;
 
--- Audit B : Vérifier que chaque (date, poste, ligne) somme exactement à 480,0 min !
+-- %%
+-- =========================================================================
+-- AUDIT GOLD B (DÉMO — Exécutez !) : Invariant de Capacité 480,0 Min / Poste
+-- Vérifier que chaque (date, poste, ligne) somme exactement à 480,0 min
+-- (écart maximal à 480,0 DOIT être < 0,05 min !).
+-- =========================================================================
 SELECT COUNT(*) AS total_line_shifts,
        ROUND(MIN(shift_planned_min), 2) AS min_shift_min,
        ROUND(MAX(shift_planned_min), 2) AS max_shift_min,

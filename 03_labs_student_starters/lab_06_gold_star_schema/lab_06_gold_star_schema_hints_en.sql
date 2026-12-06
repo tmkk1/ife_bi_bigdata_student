@@ -1,7 +1,7 @@
 -- %%
--- 💡 GOLD BUILD 2 (HINT & SOLUTION) — Create Dim_Shift & Dim_Format
--- TARGET: Dim_Shift = 3 rows (planned_duration_min = 480); Dim_Format = 3 rows.
--- HINT: 'seq_shift_key' | s.planned_duration_hours | 'seq_format_key' | FROM stg_formats f.
+-- 💡 GOLD BUILD 2A (HINT & SOLUTION) — Create Dim_Shift
+-- TARGET: Dim_Shift = 3 rows (planned_duration_min = 480).
+-- HINT: 'seq_shift_key' | s.planned_duration_hours.
 --
 -- SOLUTION:
 -- CREATE SEQUENCE IF NOT EXISTS seq_shift_key START 1;
@@ -13,9 +13,15 @@
 -- INSERT INTO Dim_Shift (shift_code, shift_name, start_time, end_time, planned_duration_min)
 -- SELECT s.shift_id, s.shift_name, s.start_time, s.end_time, (s.planned_duration_hours * 60)::INTEGER
 -- FROM stg_shifts s
--- WHERE NOT EXISTS (SELECT 1 FROM Dim_Shift d WHERE d.shift_code = s.shift_id)
--- ORDER BY s.shift_id;
+-- ORDER BY s.shift_id
+-- ON CONFLICT (shift_code) DO NOTHING;
+
+-- %%
+-- 💡 GOLD BUILD 2B (HINT & SOLUTION) — Create Dim_Format
+-- TARGET: Dim_Format = 3 rows (GLASS_075, PET_05, PET_15).
+-- HINT: 'seq_format_key' | FROM stg_formats f.
 --
+-- SOLUTION:
 -- CREATE SEQUENCE IF NOT EXISTS seq_format_key START 1;
 -- CREATE TABLE IF NOT EXISTS Dim_Format (
 --     format_key INTEGER PRIMARY KEY DEFAULT nextval('seq_format_key'),
@@ -25,8 +31,8 @@
 -- INSERT INTO Dim_Format (format_code, format_name, packaging_material, target_hourly_output, unit_reject_cost_eur)
 -- SELECT f.format_code, f.format_name, f.packaging_material, f.target_hourly_output, f.unit_reject_cost_eur
 -- FROM stg_formats f
--- WHERE NOT EXISTS (SELECT 1 FROM Dim_Format d WHERE d.format_code = f.format_code)
--- ORDER BY f.format_code;
+-- ORDER BY f.format_code
+-- ON CONFLICT (format_code) DO NOTHING;
 
 -- %%
 -- 💡 GOLD BUILD 3 (HINT & SOLUTION) — Create 60-Day Dim_Date

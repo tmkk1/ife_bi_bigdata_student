@@ -1,18 +1,17 @@
 -- %%
 -- =========================================================================
--- MISSION 0 (COMMENCEZ ICI — Votre toute première requête SQL ! Sans GROUP BY !)
--- Objectif métier : Avant de calculer des KPIs, lire le catalogue des lignes
---                   d'embouteillage et afficher 5 arrêts bruts sur LINE_B.
--- Astuce Console : Surlignez N'IMPORTE QUELLE requête ci-dessous et appuyez sur
---                  Cmd+Shift+Entrée (Mac) / Ctrl+Shift+Entrée (Windows/Linux) pour exécuter uniquement
---                  le bloc sélectionné !
+-- MISSION 0A (COMMENCEZ ICI — Votre toute première requête SQL ! SELECT ... FROM ...)
+-- Objectif métier : Avant de calculer des KPIs, lire le catalogue de nos 4 lignes
+--                   d'embouteillage et leur coût horaire d'exploitation.
 -- =========================================================================
-
--- 0A. Lire des colonnes précises d'une table (SELECT ... FROM ...)
 SELECT line_id, line_name, filler_type, hourly_operating_cost_eur
 FROM stg_lines;
 
--- 0B. Filtrer les lignes (WHERE) et limiter à 5 résultats (LIMIT)
+-- %%
+-- =========================================================================
+-- MISSION 0B (WHERE + LIMIT — Filtrer les lignes et limiter à 5 résultats)
+-- Objectif métier : Afficher 5 arrêts bruts sur LINE_B.
+-- =========================================================================
 SELECT log_id, operational_shift_date, shift_code, line_code, root_cause, downtime_min
 FROM stg_stoppages
 WHERE line_code = 'LINE_B'
@@ -94,7 +93,7 @@ ORDER BY total_min DESC;
 
 -- %%
 -- =========================================================================
--- RAPPEL DES TYPES DE JOIN (Lisez & exécutez avant les Missions 5–6 !)
+-- RAPPEL DES TYPES DE JOIN — Étape 1 (Lisez & exécutez avant les Missions 5–6 !)
 --   1. INNER JOIN      -> Garde UNIQUEMENT les correspondances des 2 côtés (A ∩ B).
 --   2. LEFT JOIN       -> Garde TOUTES les lignes de GAUCHE ; met NULL à droite
 --                         s'il n'y a pas de match (utilisez COALESCE(..., 0) !).
@@ -103,17 +102,20 @@ ORDER BY total_min DESC;
 --
 -- Mini-Démo (Indice décisif !) : Toutes les lignes ont-elles reçu de la maintenance préventive ?
 --   Étape 1 : Filtrer proprement 'Preventive' avec WHERE dans la vue stg_preventive_stops.
---   Étape 2 : Comparer INNER JOIN vs LEFT JOIN sur la clé pure (l.line_id = p.line_code) !
---             (Surlignez chaque bloc + Cmd+Shift+Entrée / Ctrl+Shift+Entrée !)
 -- =========================================================================
-
--- Étape 1 : Isoler les arrêts préventifs via une clause WHERE classique
 CREATE OR REPLACE VIEW stg_preventive_stops AS
 SELECT log_id, line_code, root_cause, downtime_min
 FROM stg_stoppages
 WHERE stoppage_type = 'Preventive';
 
--- Étape 2A (INNER JOIN) : 3 lignes seulement apparaissent — LINE_B DISPARAÎT SILENCIEUSEMENT !
+SELECT * FROM stg_preventive_stops LIMIT 5;
+
+-- %%
+-- =========================================================================
+-- RAPPEL DES TYPES DE JOIN — Étape 2A (INNER JOIN — LINE_B disparaît !)
+-- Observez : 3 lignes seulement apparaissent — LINE_B DISPARAÎT SILENCIEUSEMENT
+--            car elle n'a aucune ligne de maintenance préventive correspondante !
+-- =========================================================================
 SELECT l.line_id, l.line_name, COUNT(p.log_id) AS preventive_overhauls
 FROM stg_lines l
 INNER JOIN stg_preventive_stops p
@@ -121,7 +123,11 @@ INNER JOIN stg_preventive_stops p
 GROUP BY l.line_id, l.line_name
 ORDER BY l.line_id;
 
--- Étape 2B (LEFT JOIN) : Les 4 lignes survivent — révélant LINE_B = 0 révision préventive !
+-- %%
+-- =========================================================================
+-- RAPPEL DES TYPES DE JOIN — Étape 2B (LEFT JOIN — Révèle LINE_B = 0 révision !)
+-- Observez : Les 4 lignes survivent — révélant LINE_B = 0 révision préventive !
+-- =========================================================================
 SELECT l.line_id, l.line_name, COUNT(p.log_id) AS preventive_overhauls
 FROM stg_lines l
 LEFT JOIN stg_preventive_stops p
@@ -151,25 +157,23 @@ ORDER BY downtime_cost_eur DESC;
 
 -- %%
 -- =========================================================================
--- MISSION 6A (Briques de base & Intro aux CTE — Surlignez & exécutez chaque bloc !)
+-- MISSION 6A — Bloc 1 (Brique CTE : all_line_shifts -> 720 lignes !)
 -- Objectif métier : Le directeur d'usine demande :
 --   « Sur 60 jours, quel % de nos postes planifiés ont tourné SANS AUCUNE PANNE ? »
 --
--- Pour répondre proprement, nous préparons DEUX briques avant de les joindre :
---   Bloc 1 : Tous les (date, poste, ligne) planifiés -> 720 lignes-postes.
---   Bloc 2 : Cumul d'arrêt imprévu par (date, poste, ligne) -> 210 postes seulement !
---
--- Astuce : Surlignez le Bloc 1 + Cmd/Ctrl+Shift+Entrée, puis le Bloc 2 + Cmd/Ctrl+Shift+Entrée !
---          En Mission 6B, nous réunissons ces 2 blocs dans une CTE (WITH nom AS (...)),
---          comme deux feuilles temporaires nommées pour cette requête !
+-- Le Bloc 1 liste tous les (date, poste, ligne) planifiés -> 720 lignes-postes.
+-- En Mission 6B, nous réunissons le Bloc 1 et le Bloc 2 dans une CTE (WITH nom AS (...)) !
 -- =========================================================================
-
--- Bloc 1 (all_line_shifts) : Combien de lignes-postes uniques sur 60 jours ? (720 lignes !)
 SELECT DISTINCT operational_shift_date, shift_code, line_id
 FROM stg_telemetry
 ORDER BY 1, 2, 3;
 
--- Bloc 2 (shift_stops) : Quelles lignes-postes ont subi une panne imprévue ? (210 lignes !)
+-- %%
+-- =========================================================================
+-- MISSION 6A — Bloc 2 (Brique CTE : shift_stops -> 210 lignes !)
+-- Le Bloc 2 cumule les arrêts imprévus par (date, poste, ligne) -> 210 postes
+-- seulement ont subi une panne (donc 510 postes ont tourné sans panne !).
+-- =========================================================================
 SELECT operational_shift_date, shift_code, line_code,
        SUM(downtime_min) AS unplanned_min
 FROM stg_stoppages

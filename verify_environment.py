@@ -4,6 +4,9 @@ Course: Business Intelligence and Big Data Analysis (01 31 0367 00)
 """
 from __future__ import annotations
 
+import argparse
+import importlib
+import importlib.metadata as importlib_metadata
 import os
 import platform
 import shutil
@@ -72,6 +75,8 @@ def check_python_version() -> bool:
     print(f"  Python Version   : {v.major}.{v.minor}.{v.micro}")
     print(f"  Python Executable: {sys.executable}")
     print(f"  Inside .venv     : {'YES (Isolated Environment)' if in_venv else 'NO (Global Python - activate .venv!)'}")
+    if in_venv:
+        print(f"  Virtual Env Path : {sys.prefix}")
 
     if (v.major, v.minor) < (3, 11):
         print("  [FAIL] Python 3.11+ is required (3.11, 3.12, or 3.13 recommended).")
@@ -97,6 +102,98 @@ def check_packages() -> bool:
         print("\n  To install missing packages, run:")
         print(f"    {sys.executable} -m pip install -r requirements.txt ipykernel")
     return all_ok
+
+
+def check_requirements_satisfied(
+    repo_root: Path,
+    requirements_path: Path | None = None,
+) -> int:
+    """Fast offline check verifying requirements.txt (+ ipykernel) are installed & importable.
+
+    Exit codes:
+        0: All requirements match version specifiers and core imports succeed (safe to skip pip).
+        2: One or more requirements are missing, outdated, or require pip resolution.
+        3: Metadata matches, but one or more package imports failed (corrupted files; repair needed).
+    """
+    req_file = requirements_path if requirements_path is not None else (repo_root / "requirements.txt")
+    if not req_file.is_file():
+        print(f"  [INFO] Requirements file not found at {req_file}; falling back to pip install.")
+        return 2
+
+    try:
+        from packaging.requirements import Requirement
+    except ImportError:
+        try:
+            from pip._vendor.packaging.requirements import Requirement
+        except ImportError:
+            print("  [INFO] Package specifier parser unavailable; falling back to pip install.")
+            return 2
+
+    raw_lines: list[str] = []
+    for raw in req_file.read_text(encoding="utf-8").splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("-") or "://" in stripped or stripped.startswith("git+"):
+            print(f"  [INFO] Special pip directive detected ('{stripped}'); deferring to pip.")
+            return 2
+        cleaned = stripped.split("#", 1)[0].strip()
+        if cleaned:
+            raw_lines.append(cleaned)
+
+    parsed_reqs = []
+    seen_names: set[str] = set()
+    for line in raw_lines:
+        try:
+            req = Requirement(line)
+        except Exception:
+            print(f"  [INFO] Could not parse requirement '{line}'; deferring to pip.")
+            return 2
+        if req.extras or req.url:
+            print(f"  [INFO] Requirement with extras/URL detected ('{line}'); deferring to pip.")
+            return 2
+        parsed_reqs.append((line, req))
+        seen_names.add(req.name.lower().replace("_", "-"))
+
+    if "ipykernel" not in seen_names:
+        parsed_reqs.append(("ipykernel", Requirement("ipykernel")))
+        seen_names.add("ipykernel")
+
+    missing_or_outdated: list[str] = []
+    for line, req in parsed_reqs:
+        if req.marker and not req.marker.evaluate():
+            continue
+        try:
+            installed_ver = importlib_metadata.version(req.name)
+        except importlib_metadata.PackageNotFoundError:
+            missing_or_outdated.append(f"{line} (missing)")
+            continue
+        if req.specifier and not req.specifier.contains(installed_ver, prereleases=True):
+            missing_or_outdated.append(f"{line} (installed: {installed_ver})")
+
+    if missing_or_outdated:
+        preview = ", ".join(missing_or_outdated[:6])
+        if len(missing_or_outdated) > 6:
+            preview += f" (+{len(missing_or_outdated) - 6} more)"
+        print(f"  [INFO] Packages to install/update in shared .venv: {preview}")
+        return 2
+
+    broken_imports: list[str] = []
+    for pkg_name, import_name in REQUIRED_PACKAGES:
+        if pkg_name.lower().replace("_", "-") not in seen_names:
+            continue
+        try:
+            importlib.import_module(import_name)
+        except Exception as exc:
+            print(f"  [WARN] Package '{pkg_name}' metadata exists but import failed ({type(exc).__name__}: {exc}).")
+            broken_imports.append(pkg_name)
+
+    if broken_imports:
+        print(f"REPAIR_PACKAGES:{' '.join(broken_imports)}")
+        return 3
+
+    print("  [OK]   All required packages are already installed and healthy in shared .venv.")
+    return 0
 
 
 def check_and_generate_data(repo_root: Path) -> bool:
@@ -258,8 +355,27 @@ def check_vscode_and_extensions() -> tuple[bool, list[str]]:
     return True, []
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Environment & Data Verification Script for Students.",
+    )
+    parser.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="Run fast offline check of requirements.txt (+ ipykernel) and exit 0 (ok), 2 (install needed), or 3 (repair needed).",
+    )
+    parser.add_argument(
+        "--requirements",
+        type=Path,
+        default=None,
+        help="Optional path to a requirements.txt file for --check-deps.",
+    )
+    args = parser.parse_args(argv)
+
     repo_root = Path(__file__).resolve().parent
+
+    if args.check_deps:
+        return check_requirements_satisfied(repo_root, args.requirements)
 
     print_header("1. SYSTEM & PYTHON ENVIRONMENT CHECK")
     py_ok = check_python_version()
