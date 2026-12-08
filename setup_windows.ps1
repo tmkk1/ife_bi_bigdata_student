@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Automated Student Environment Setup Script for Windows 10 & Windows 11
     Course: Business Intelligence and Big Data Analysis (01 31 0367 00) - IFE, TUL
@@ -517,7 +517,7 @@ if (-not $venvCreatedThisRun -and (Test-Path $verifyScript)) {
 }
 
 if ($depsStatus -eq 0) {
-    Write-Ok "Skipping pip download — shared .venv already has all required Python packages."
+    Write-Ok "Skipping pip download - shared .venv already has all required Python packages."
 } else {
     # Neutralize user-level PIP_USER / pip.ini user=true overrides that break installs inside .venv
     $prevPipUser = $env:PIP_USER
