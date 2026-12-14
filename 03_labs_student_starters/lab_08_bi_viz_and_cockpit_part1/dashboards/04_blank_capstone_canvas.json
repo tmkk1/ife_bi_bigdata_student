@@ -1,0 +1,30 @@
+{
+  "id": "04_blank_capstone_canvas",
+  "name_en": "Capstone · Blank 3-Tab Dashboard Canvas (Cases 1–3)",
+  "name_fr": "Projet · Canevas Vierge 3 Onglets (Cas 1–3)",
+  "title": "My Squad Capstone — Dual-Track BI Cockpit",
+  "subtitle": "Connect your squad's DuckDB file in the sidebar, click + Add KPI / + Add Chart Tile, save JSON, and switch to Presentation Mode!",
+  "business_goal_en": "Connect your squad's Gold DuckDB database (Case 1 SmartPress, Case 2 DataCo, or Case 3 Nexis) in the left sidebar. Build your Track A, Track B, and Trust/Details tabs — edit any SQL VIEW in DuckDB Console (`localhost:4213`), hit 🔄 Refresh DuckDB Views, and save your dashboard JSON to Git!",
+  "business_goal_fr": "Connectez la base DuckDB Gold de votre équipe (Cas 1 SmartPress, Cas 2 DataCo ou Cas 3 Nexis) dans la barre latérale. Construisez vos 3 onglets, modifiez vos VUES SQL dans la Console DuckDB (`localhost:4213`), cliquez sur 🔄 Rafraîchir les Vues et sauvegardez en JSON !",
+  "global_filters": {
+    "date_col": "",
+    "slicer_col": ""
+  },
+  "tabs": [
+    {
+      "name": "👔 Tab 1: Track A (Strategic)",
+      "kpis": [],
+      "tiles": []
+    },
+    {
+      "name": "🔧 Tab 2: Track B (Operational)",
+      "kpis": [],
+      "tiles": []
+    },
+    {
+      "name": "🛡️ Tab 3: Details & DQ Audit",
+      "kpis": [],
+      "tiles": []
+    }
+  ]
+}

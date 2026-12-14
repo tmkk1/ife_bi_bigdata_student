@@ -164,18 +164,18 @@ venv.bak/
 *.duckdb.tmp
 *.duckdb.wal
 
-# Student sandbox outputs (keep directory structure via .gitkeep)
+# Student sandbox outputs (keep directory structure via .gitkeep + seeded Case 0 artifacts)
 03_labs_student_starters/sandbox_outputs/**/*.parquet
 !03_labs_student_starters/sandbox_outputs/case0_europack_bottling/bronze_staged/*.parquet
-!03_labs_student_starters/sandbox_outputs/case0_europack_bottling/silver_part1/*.parquet
-!03_labs_student_starters/sandbox_outputs/case0_europack_bottling/silver/*.parquet
-!03_labs_student_starters/sandbox_outputs/case0_europack_bottling/gold/*.parquet
+!03_labs_student_starters/sandbox_outputs/case0_europack_bottling/silver/quarantine_errors.parquet
 03_labs_student_starters/sandbox_outputs/**/*.duckdb
+!03_labs_student_starters/sandbox_outputs/case0_europack_bottling/gold/europack_lab07.duckdb
 03_labs_student_starters/sandbox_outputs/**/*.csv
 03_labs_student_starters/sandbox_outputs/**/*.dbml
 03_labs_student_starters/sandbox_outputs/**/signoff_report.json
-03_labs_student_starters/lab_08_dual_track_cockpit_part1/dashboard_app*.py
-03_labs_student_starters/lab_09_dual_track_cockpit_part2/dashboard_app*.py
+03_labs_student_starters/lab_08_bi_viz_and_cockpit_part1/dashboard_app*.py
+03_labs_student_starters/lab_08_bi_viz_and_cockpit_part1/saved_dashboards/*.json
+03_labs_student_starters/lab_09_bi_reporting_and_cockpit_part2/dashboard_app*.py
 
 # Operating System Files
 .DS_Store

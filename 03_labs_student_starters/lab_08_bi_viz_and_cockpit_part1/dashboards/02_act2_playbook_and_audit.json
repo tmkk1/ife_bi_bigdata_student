@@ -1,0 +1,67 @@
+{
+  "id": "02_act2_playbook_and_audit",
+  "name_en": "Acts 2–3 · Build EuroPack 3-Tab Playbook (From Scratch!)",
+  "name_fr": "Actes 2–3 · Construire le Playbook EuroPack 3 Onglets (De Zéro !)",
+  "title": "EuroPack Beverage Bottling — Multi-Track BI Playbook (Student Build)",
+  "subtitle": "Acts 2–3 Board Lab: Build each tab from scratch following the Business Goal & To-Do Checklist inside each tab!",
+  "business_goal_en": "Work tab by tab to build EuroPack's 3-Tab Executive Cockpit from scratch (COO, Maintenance, and Slide 18 Operational Table). Use Global Sidebar Filters to verify reactivity, then save your finished JSON and flip to 🎥 Presentation Mode!",
+  "business_goal_fr": "Construisez onglet par onglet le Cockpit EuroPack en 3 pistes (COO, Maintenance et Table Opérationnelle Slide 18). Testez les Filtres Globaux, enregistrez en JSON puis passez en 🎥 Mode Présentation !",
+  "global_filters": {
+    "date_col": "calendar_date",
+    "slicer_col": "line_code"
+  },
+  "tabs": [
+    {
+      "name": "👔 Tab 1: COO / Strategic",
+      "todo_en": "**🎯 Business Goal (COO / Plant Director):** Give leadership a 5-second macro health pulse (true weighted OEE vs. naive trap, reject rate, EUR losses), a 60-day recovery trend, and a 4×3 Line × Shift hotspot matrix.\n\n**✅ Build-From-Scratch To-Do List:**\n- [ ] **1. Compare the 2 starter KPI cards below:** Notice `Naive AVG = 70.69%` vs. `TRUE Weighted = 71.87%` (why non-additive ratios need a SQL Measure or Ratio of Sums!).\n- [ ] **2. Click `➕ Add Hero KPI Card`:** Build **Plant Reject Rate** (`v_oee_executive` → `Ratio of Sums` → Numerator `rejected_units`, Denominator `bottled_units`, `× 100 (%)`, Format `Percent`, Polarity **`inverse`**, Target `2.0`).\n- [ ] **3. Click `➕ Add Hero KPI Card`:** Build **Scrap Material Loss** (`v_oee_executive` → `Simple Agg` → `sum` of `reject_material_cost_eur`, Format **`Euro (1 234 €)`**).\n- [ ] **4. Click `➕ Add Chart / Table Tile` → Playbook #1 (7-Day OEE Line):** Source `v_oee_rolling_7d`, Geometry **`Trend Line Chart`**, X=`calendar_date`, Y=`rolling_7d_oee_pct`, Color=`line_code`, Format `Percent`, **Direct End Labels ON**, **Reference Line `85`** (`85% WCM Target`), Highlight **`LINE_D`** Red, and write a declarative **Action Title**!\n- [ ] **5. Click `➕ Add Chart / Table Tile` → Playbook #4 (Line × Shift 2D Heatmap):** Source `v_oee_executive`, Geometry **`2D Matrix Heatmap`**, X=`shift_code`, Y=`line_code`, Cell Metric=`reject_material_cost_eur` (or `unplanned_downtime_cost_eur`), Agg=`sum`, Format **`Euro (1 234 €)`**, **Direct Data Labels ON** → spot `LINE_B × S3` in < 1 second!",
+      "todo_fr": "**🎯 Objectif Métier (COO / Directeur d'Usine) :** Offrir un diagnostic macro en 5 secondes (vrai TRS pondéré vs piège naïf, taux de rebuts, pertes €), la tendance 60 jours et une matrice Ligne × Équipe.\n\n**✅ Liste des Tâches (Construction de Zéro) :**\n- [ ] **1. Comparez les 2 tuiles KPI ci-dessous :** `AVG Naïf = 70,69 %` vs `TRS Pondéré = 71,87 %`.\n- [ ] **2. `➕ Ajouter une Carte Hero KPI` :** Créez **Taux de Rebuts** (`v_oee_executive` → `Ratio de Sommes` → `rejected_units / bottled_units × 100`, Format `Percent`, Polarité **`inverse`**, Cible `2.0`).\n- [ ] **3. `➕ Ajouter une Carte Hero KPI` :** Créez **Coût Rebuts** (`v_oee_executive` → `sum` de `reject_material_cost_eur`, Format **`Euro (1 234 €)`**).\n- [ ] **4. `➕ Ajouter un Graphique` → Playbook #1 (Courbe TRS 7j) :** Source `v_oee_rolling_7d`, `Courbe de Tendance`, X=`calendar_date`, Y=`rolling_7d_oee_pct`, Color=`line_code`, **Étiquettes fin de courbe**, **Ligne Cible `85`**, Surligner **`LINE_D`** en rouge + **Titre d'Action** !\n- [ ] **5. `➕ Ajouter un Graphique` → Playbook #4 (Heatmap 2D Ligne × Équipe) :** Source `v_oee_executive`, `Heatmap 2D`, X=`shift_code`, Y=`line_code`, Métrique=`reject_material_cost_eur`, Agg=`sum`, Format **`Euro (1 234 €)`**, **Étiquettes directes ON** → repérez `LINE_B × S3` en < 1 seconde !",
+      "kpis": [
+        {
+          "id": "p_k1",
+          "label": "✅ TRUE Weighted Plant OEE",
+          "source": "v_oee_executive",
+          "calc_mode": "sql_expr",
+          "metric_col": "oee_pct",
+          "denom_col": "",
+          "scale": 100.0,
+          "sql_expr": "(SUM(operating_time_min)/NULLIF(SUM(planned_time_min),0)) * LEAST(1.0, SUM(bottled_units*nominal_cycle_time_sec)/NULLIF(SUM(operating_time_min)*60.0,0)) * (SUM(good_units)::DOUBLE/NULLIF(SUM(bottled_units),0)) * 100.0",
+          "agg": "mean",
+          "fmt": "pct",
+          "target": 85.0,
+          "target_label": "85% WCM",
+          "polarity": "normal"
+        },
+        {
+          "id": "p_k2",
+          "label": "❌ Naive AVG(oee_pct) Trap!",
+          "source": "v_oee_executive",
+          "calc_mode": "simple",
+          "metric_col": "oee_pct",
+          "denom_col": "",
+          "scale": 100.0,
+          "sql_expr": "",
+          "agg": "mean",
+          "fmt": "pct",
+          "target": 71.87,
+          "target_label": "True Weighted",
+          "polarity": "off"
+        }
+      ],
+      "tiles": []
+    },
+    {
+      "name": "🔧 Tab 2: Maintenance & Reliability",
+      "todo_en": "**🎯 Business Goal (Head of Maintenance & Reliability):** Prioritize maintenance hours on the 'vital few' failure modes (>80% of downtime) and prove the **150k valve-cycle thermal cliff** justifying preventive seal swaps.\n\n**✅ Build-From-Scratch To-Do List:**\n- [ ] **1. Click `➕ Add Hero KPI Card` (×2):** From `v_stoppage_pareto`, add **Total Downtime (`sum` of `total_downtime_min`, Format `Minutes`)** and **Total Stoppage Cost (`sum` of `total_cost_eur`, Format `Euro 1 234 €`)**.\n- [ ] **2. Click `➕ Add Hero KPI Card`:** From `v_valve_wear_stoppage_correlation`, add **High-Wear (>150k) Stoppage Share (`max` of `stoppage_share_pct` = `94.31%`!)**.\n- [ ] **3. Click `➕ Add Chart / Table Tile` → Playbook #2 (80/20 Pareto Combo):** Source `v_stoppage_pareto`, Geometry **`80/20 Pareto Combo`**, X=`root_cause`, Y=`total_downtime_min`, Color=`stoppage_type`, Format `Minutes`, **Direct Data Labels ON** → prove Top 2 causes = **`84.2%`** of all downtime!\n- [ ] **4. Click `➕ Add Chart / Table Tile` → Playbook #3 (150k Valve-Wear Scatterplot):** Source `Fact_Telemetry_15min`, Geometry **`Scatterplot (+ Threshold)`**, X=`valve_cycles_k`, Y=`delta_temp_C`, **Reference Line `150`** (`150k Valve Cliff`).\n  *💡 Engineering Investigation:* Notice the flat band of dots down at `18–20°C`? Check in DuckDB Console (`localhost:4213`) why! *(Hint: `conveyor_speed_bpm = 0` — the line is STOPPED during breakdowns so the pasteurizer cooled down! Filter `WHERE conveyor_speed_bpm > 0` in Optional Custom SQL to isolate active running telemetry!)*",
+      "todo_fr": "**🎯 Objectif Métier (Responsable Maintenance & Fiabilité) :** Concentrer la maintenance sur les « facteurs vitaux » (>80 % des arrêts) et prouver la **falaise thermique à 150k cycles** justifiant le préventif.\n\n**✅ Liste des Tâches (Construction de Zéro) :**\n- [ ] **1. `➕ Ajouter une Carte Hero KPI` (×2) :** Depuis `v_stoppage_pareto`, ajoutez **Temps d'Arrêt Total (`sum` de `total_downtime_min`, `Minutes`)** et **Coût Total des Arrêts (`sum` de `total_cost_eur`, `Euro 1 234 €`)**.\n- [ ] **2. `➕ Ajouter une Carte Hero KPI` :** Depuis `v_valve_wear_stoppage_correlation`, ajoutez **Part des Pannes >150k cycles (`max` de `stoppage_share_pct` = `94,31 %` !)**.\n- [ ] **3. `➕ Ajouter un Graphique` → Playbook #2 (Pareto 80/20 Combiné) :** Source `v_stoppage_pareto`, `Pareto 80/20 Combiné`, X=`root_cause`, Y=`total_downtime_min`, Color=`stoppage_type`, Format `Minutes` → prouvez que le Top 2 = **`84,2 %`** des arrêts !\n- [ ] **4. `➕ Ajouter un Graphique` → Playbook #3 (Nuage 150k Cycles) :** Source `Fact_Telemetry_15min`, `Nuage de Points`, X=`valve_cycles_k`, Y=`delta_temp_C`, **Ligne Seuil `150`**.\n  *💡 Enquête Ingénieur :* Pourquoi voit-on une bande plate de points à `18–20 °C` ? Vérifiez dans la Console DuckDB (`localhost:4213`) ! *(Indice : `conveyor_speed_bpm = 0` — la ligne est À L'ARRÊT pendant la panne et le pasteurisateur a refroidi ! Filtrez `WHERE conveyor_speed_bpm > 0` dans le SQL optionnel pour isoler la marche active !)*",
+      "kpis": [],
+      "tiles": []
+    },
+    {
+      "name": "📋 Tab 3: Table vs Chart Duel (Slide 18)",
+      "todo_en": "**🎯 Business Goal (Shift Supervisor & Controller):** Look up exact performance across **4 mixed units** (`%` OEE, `%` Reject Rate, `units` Bottled, `€` Loss) for all 34 `Shift × Line × Format` runs without dual-axis distortion.\n\n**✅ Build-From-Scratch To-Do List:**\n- [ ] **1. Click `➕ Add Chart / Table Tile`:** Set Width=`full`, Source=`v_night_shift_format_misallocation`, Geometry=**`Sparkbar Operational Table`**, Sort=`Descending` by `total_loss_eur`, Sparkbar=`total_loss_eur`.\n- [ ] **2. Select clean operational columns:** `shift_code`, `line_code`, `format_code`, `weighted_oee_pct`, `reject_rate_pct`, `total_bottled`, `total_loss_eur`.\n- [ ] **3. Class Debate (Slide 18):** Why does this right-aligned Sparkbar table beat a bar/line chart for operational shift lookup?",
+      "todo_fr": "**🎯 Objectif Métier (Chef d'Équipe & Contrôleur) :** Consulter des valeurs exactes sur **4 unités mixtes** (`%` TRS, `%` Rebuts, `unités`, `€`) pour les 34 lots `Équipe × Ligne × Format` sans double axe trompeur.\n\n**✅ Liste des Tâches (Construction de Zéro) :**\n- [ ] **1. `➕ Ajouter un Graphique / Table` :** Largeur=`full`, Source=`v_night_shift_format_misallocation`, Géométrie=**`Table Opérationnelle Sparkbars`**, Tri=`Décroissant` sur `total_loss_eur`, Sparkbar=`total_loss_eur`.\n- [ ] **2. Choisissez les colonnes utiles :** `shift_code`, `line_code`, `format_code`, `weighted_oee_pct`, `reject_rate_pct`, `total_bottled`, `total_loss_eur`.\n- [ ] **3. Débat en classe (Slide 18) :** Pourquoi cette table avec sparkbars surpasse-t-elle un graphique pour ce besoin ?",
+      "kpis": [],
+      "tiles": []
+    }
+  ]
+}
